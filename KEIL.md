@@ -396,6 +396,36 @@ The [header](sdcc/device/include/mcs51/keil.h) and [runtime](sdcc/device/lib/mcs
 
 For example, `_keil_copy2(&bytes[1], &bytes[0])` on `a9 db 48` leaves `a9 a9 a9` because the second read observes the first write. For a snapshot of the original two bytes use [`_keil_wordmove`](#overlapping-slots).
 
+### Storing through DPTR
+
+A function that only stores an incoming integer through an XDATA pointer can use the incoming registers directly. Give the destination the DPTR group and the value an active register group of matching width. For example, this [word store](sdcc/support/keil/named.c) reports completion in carry.
+
+```c
+__bit store_word(volatile uint16_t __xdata *dest, uint16_t value)
+    __keil __keil_regs(CY, DPTR, R67)
+{
+    *dest = value;
+    return 1;
+}
+```
+
+With `--keil-data` this takes seven bytes, `ee f0 a3 ef f0 d3 22`. It works with or without `--keil-helpers`.
+
+```asm
+_store_word:
+    mov   a,r6
+    movx  @dptr,a
+    inc   dptr
+    mov   a,r7
+    movx  @dptr,a
+    setb  c
+    ret
+```
+
+For `value == 0x42b6` and a destination at 46ffh, this writes 42h at 46ffh followed by b6h at 4700h. DPTR ends at 4700h, ACC holds b6h, parity reflects ACC and carry is set. All eight active registers, B and the remaining PSW bits survive. The standalone `--keil-generic-pointers` mode retains little-endian integers and writes R7 first.
+
+This direct sequence applies to a single byte, word or four-byte integer store and a `void` or constant `__bit` return. The two inputs may be declared in either order. The compiler checks for a frame-free body without conversions or other operations. Check additional instructions in the caller separately. The ordinary caller-save rules still apply.
+
 ### Byte and word returns
 
 ```c

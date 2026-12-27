@@ -4083,6 +4083,70 @@ resultRemat (iCode * ic)
   return 0;
 }
 
+/* A leaf that only writes an incoming integer through DPTR can
+   consume the actual argument registers before the normal SFR saves.
+   Keep the return and epilogue in the ordinary code generator. */
+static bool
+c51DptrStore (symbol *sym, iCode *first)
+{
+  sym_link *t = sym->type, *pointee, *type;
+  iCode *second, *store, *ptr, *value, *end;
+  const struct keil_registers *group;
+  int i, size;
+
+  if (sym->stack || sym->xstack || IFFUNC_ISCRITICAL (t) || IFFUNC_ISISR (t) ||
+      IFFUNC_CALLEESAVES (t) || (FUNC_KEIL_RESULT (t) != C51_VOID && FUNC_KEIL_RESULT (t) != C51_CARRY) ||
+      !first || !(second = first->next) || second->op != RECEIVE ||
+      first->argreg < C51_NAMED_BASE || second->argreg < C51_NAMED_BASE ||
+      !IS_ITEMP (IC_RESULT (first)) || !IS_ITEMP (IC_RESULT (second)))
+    return FALSE;
+
+  store = second->next;
+  if (!POINTER_SET (store))
+    return FALSE;
+  ptr = isOperandEqual (IC_RESULT (store), IC_RESULT (first)) ? first : second;
+  value = ptr == first ? second : first;
+  if (!isOperandEqual (IC_RESULT (store), IC_RESULT (ptr)) ||
+      !isOperandEqual (IC_RIGHT (store), IC_RESULT (value)) ||
+      !IS_FARPTR (operandType (IC_RESULT (ptr))) ||
+      c51ArgByte (ptr->argreg, 0, FALSE) != C51_DPL || c51ArgByte (ptr->argreg, 1, FALSE) != C51_DPH)
+    return FALSE;
+
+  pointee = operandType (IC_RESULT (ptr))->next;
+  type = operandType (IC_RESULT (value));
+  size = getSize (pointee);
+  group = &keilRegisters[value->argreg - C51_NAMED_BASE];
+  if ((!IS_CHAR (pointee) && !IS_INT (pointee)) || (!IS_CHAR (type) && !IS_INT (type)) ||
+      getSize (type) != size || group->width != size)
+    return FALSE;
+  for (i = 0; i < size; i++)
+    if (group->reg[i] >= C51_ACC)
+      return FALSE;
+
+  end = store->next;
+  if (FUNC_KEIL_RESULT (t) == C51_CARRY)
+    {
+      if (!end || end->op != RETURN || !IS_OP_LITERAL (IC_LEFT (end)))
+        return FALSE;
+      end = end->next;
+    }
+  if (!end || end->op != LABEL || IC_LABEL (end) != returnLabel)
+    return FALSE;
+
+  genLine.lineElement.ic = store;
+  for (i = 0; i < size; i++)
+    {
+      int offset = options.keil_data ? size - i - 1 : i;
+      if (i)
+        emitcode ("inc", "dptr");
+      emitcode ("mov", "a,r%d", group->reg[offset]);
+      emitcode ("movx", "@dptr,a");
+    }
+  genLine.lineElement.ic = first->prev;
+  first->generated = second->generated = store->generated = 1;
+  return TRUE;
+}
+
 /*-----------------------------------------------------------------*/
 /* genFunction - generated code for function entry                 */
 /*-----------------------------------------------------------------*/
@@ -4112,7 +4176,7 @@ genFunction (iCode * ic)
 
   if (FUNC_KEIL_HOMED (ftype))
     c51HomeParameters (sym);
-  if (FUNC_KEIL_RESULT (ftype))
+  if (FUNC_KEIL_RESULT (ftype) && !c51DptrStore (sym, ric))
     c51SaveInputs ();
 
   if (IFFUNC_ISNAKED (ftype))

@@ -382,6 +382,27 @@ def check_named(cwd, cc, sim, flags):
                     int.from_bytes(dump(out, 128, 4)[2:], "little"),
                     dump(out, 208, 1)[0], dump(out, base, 8))
 
+        for name, args, carry in [
+            ("store_byte", {5: 0x51}, None),
+            ("store_word", {6: 0x42, 7: 0xb6}, 1),
+            ("store_long", {4: 0x37, 5: 0x28, 6: 0x40, 7: 0x1d}, 0),
+        ]:
+            size = len(args)
+            source = int.from_bytes(bytes(args.values()), "big").to_bytes(size, order)
+            initial = registers(bank, addr["stop"], args)[0]
+            flags_in = (0x42 if carry else 0xc2) | bank << 3
+            regs, acc, b, dptr, psw, mem = call(name, args, [f"set mem sfr 0xd0 {flags_in}"],
+                                                [("write", base+i) for i in range(size)])
+            expect(regs, initial[bank*8:bank*8+8], name + " preserves inputs and scratch")
+            expect(mem, source + contents[size:], name + " byte order and guards")
+            expect((acc, b, dptr), (source[-1], 0xc6, base+size-1), name + " final SFRs")
+            expected = (flags_in if carry is None else flags_in ^ 0x80) | (bin(acc).count("1") & 1)
+            expect(psw, expected, name + " PSW")
+            if name == "store_word":
+                encoded = "ee f0 a3 ef f0 d3 22" if order == "big" else "ef f0 a3 ee f0 d3 22"
+                expect(bytes(data[addr[name]+i] for i in range(7)), bytes.fromhex(encoded),
+                       "direct word store and carry")
+
         read = [("read", base+i) for i in range(6)]
         regs, acc, b, dptr, _, _ = call("field", pointer, events=[read[5]])
         expect(regs[7], contents[5], "byte returned in ACC")
