@@ -365,6 +365,24 @@ uint8_t selected(reader_ptr p, register volatile uint8_t value)
 
 This special form has no address. Each use observes the register at that point, including changes made by intervening calls. Use an ordinary parameter to retain the entry value. The [conditional test](sdcc/support/keil/adapters.c) also writes through an alias of the saved pointer and reloads all three bytes before copying.
 
+### Active registers and fixed DATA bytes
+
+An 8051 instruction can address the same byte in two ways when PSW selects register bank zero. In other banks the distinction matters. Declare a fixed DATA cell with `__at` and an active input with its register convention.
+
+```c
+static volatile __data __at(0x05) uint8_t saved_second;
+static volatile __data __at(0x06) uint8_t ready;
+static volatile __data __at(0x07) uint8_t saved_first;
+
+__bit matches_saved(register volatile uint8_t first, register volatile uint8_t second)
+    __keil __keil_regs(CY, R7, R5)
+{
+    return ready && first == saved_first && second == saved_second;
+}
+```
+
+The first test reads DATA 06h with `MOV A,_ready`. When it is nonzero, `MOV A,R7` reads the active register and `CJNE A,_saved_first,...` compares it with DATA 07h. If equal, the next comparison uses R5 and DATA 05h. In bank two the active bytes are 17h and 15h. In bank zero the two pairs alias. The [register tests](sdcc/support/keil/extended.py) check the gate, both mismatches, a match and the inactive banks. A routine that temporarily overwrites an active register must account for the alias before reading its fixed cell.
+
 ### Saving a pointer before testing a flag
 
 With `--keil-data --keil-helpers --opt-code-size`, a direct assignment to a volatile XDATA slot followed by a single-bit test can use the incoming R3:R2:R1 throughout.

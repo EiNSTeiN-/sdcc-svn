@@ -651,7 +651,17 @@ def check_groups(cwd, cc, sim):
     double = {"AB": ["a", "b"], "BA": ["b", "a"], "DPTR": ["h", "l"], "BR7": ["b", 7],
               "R01": [0, 1], "R23": [2, 3], "R45": [4, 5], "R67": [6, 7]}
     groups = {**single, **double, "R0123": [0, 1, 2, 3], "R4567": [4, 5, 6, 7]}
-    lines = ["#include <stdint.h>"]
+    lines = ["""#include <stdint.h>
+static volatile __data __at(0x05) uint8_t saved_second;
+static volatile __data __at(0x06) uint8_t ready;
+static volatile __data __at(0x07) uint8_t saved_first;
+
+__bit matches_saved(register volatile uint8_t first, register volatile uint8_t second)
+    __keil __keil_regs(CY, R7, R5)
+{
+    return ready && first == saved_first && second == saved_second;
+}
+"""]
     for name, loc in groups.items():
         ctype = f"uint{len(loc)*8}_t"
         mask = int.from_bytes(bytes([0xad, 0x69, 0xfc, 0x13])[:len(loc)], "big")
@@ -663,6 +673,18 @@ def check_groups(cwd, cc, sim):
         run(cwd, cc, "-mmcs51", "--model-large", "--keil-data", *flags, "-o", "app.ihx", "groups.c")
         addr = symbols(cwd)
         for bank in range(4):
+            # A direct DATA operand always reads the bank-zero cell.
+            # Rn follows PSW. Only in bank zero do these addresses alias.
+            for ready, first, second in [(0, 0x21, 0x63), (1, 0x21, 0x63),
+                                         (1, 0x24, 0x63), (1, 0x21, 0x68)]:
+                initial, setup = registers(bank, addr["stop"], {5: second, 6: 1-ready, 7: first})
+                initial[6] = ready
+                if bank:
+                    initial[5], initial[7] = 0x63, 0x21
+                setup.append("set mem iram 5 " + " ".join(map(str, initial[5:8])))
+                out, _ = execute(cwd, sim, setup, addr["matches_saved"], addr["stop"], bank, initial)
+                expected = ready and first == initial[7] and second == initial[5]
+                expect(dump(out, 208, 1)[0] >> 7, int(expected), f"fixed DATA in bank {bank}")
             for name, loc in groups.items():
                 incoming = [0x51 ^ bank, 0xf7, 0x3d, 0x22]
                 args = {k: v for k, v in zip(loc, incoming) if isinstance(k, int)}
