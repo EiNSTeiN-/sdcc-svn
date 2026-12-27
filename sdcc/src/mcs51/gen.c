@@ -6826,6 +6826,14 @@ gencjneshort (operand * left, operand * right, symbol * lbl)
         {
           const char *r;
           MOVA (aopGet (left, offset, FALSE, FALSE));
+          /* CJNE A,direct would address the static register bank. An
+             equality test needs only the zero result of XOR. */
+          if (currFunc && FUNC_ISKEIL (currFunc->type) && AOP_TYPE (right) == AOP_REG)
+            {
+              emitcode ("xrl", "a,%s", aopGet (right, offset++, FALSE, FALSE));
+              emitcode ("jnz", "!tlabel", labelKey2num (lbl->key));
+              continue;
+            }
           r = aopGet (right, offset, FALSE, TRUE);
           if (EQ (r, zero))
             emitcode ("jnz", "!tlabel", labelKey2num (lbl->key));

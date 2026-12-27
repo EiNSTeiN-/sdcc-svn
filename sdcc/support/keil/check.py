@@ -318,6 +318,13 @@ def check_registers(cwd, cc, simulator, flags, mode, helpers=False):
         invoke("update", {**ptr, 6: 0x3d, 7: 0x5c}, writes={0x4402: (0x3d5c).to_bytes(2, order)})
         invoke("merge", {7: 0x66, 5: 0x85}, {7: 0xe5})
         invoke("combine", {7: 0x61, 5: 0x52, 3: 3}, {7: 0xb6})
+        for a, b in ((0, 0), (0xa5, 0xa5), (1, 0xff), (0xff, 1)):
+            invoke("same", {7: a, 5: b}, cy=int(a == b))
+        for b in (0x3bc7, 0x3bca, 0x42c7):
+            args = {6: 0x3b, 7: 0xc7, 4: b >> 8, 5: b & 255, 2: 0x94, 3: 0x57}
+            invoke("select_value", args, {6: 0x94, 7: 0x57} if b == 0x3bc7 else {6: 0x3b, 7: 0xc7})
+        invoke("sum_bytes", {3: 1, 2: 0x44, 1: 2, 5: 4}, {7: 0x6a})
+        invoke("sum_bytes", {3: 1, 2: 0x44, 1: 2, 5: 0}, {7: 0})
         invoke("wide", {4: 0x31, 5: 0x42, 6: 0x58, 7: 0xf3},
                {4: 0x3b, 5: 0x4d, 6: 0x65, 7: 0})
         invoke("next_byte", ptr, {3: 1, 2: 0x44, 1: 2})

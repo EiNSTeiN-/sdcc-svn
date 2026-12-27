@@ -35,6 +35,24 @@ uint8_t combine(uint8_t a, uint8_t b, uint8_t c) __keil
     return a + b + c;
 }
 
+__bit same(uint8_t a, uint8_t b) __keil
+{
+    return a == b;
+}
+
+uint16_t select_value(uint16_t a, uint16_t b, uint16_t fallback) __keil
+{
+    return a != b ? a : fallback;
+}
+
+uint8_t sum_bytes(byte_ptr p, uint8_t n) __keil
+{
+    uint8_t result = 0;
+    while (n--)
+        result += *p++;
+    return result;
+}
+
 uint32_t wide(uint32_t n) __keil
 {
     return n + 0x0a0b0c0dUL;

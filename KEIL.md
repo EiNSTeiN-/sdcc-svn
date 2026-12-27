@@ -289,6 +289,12 @@ uint8_t swapped(uint8_t a, uint8_t b) __keil { return merge(b, a); }
 
 For matching direct calls the optimizer forwards the incoming register values without allocating a second copy. `forwarded` consists of just `LJMP _read_at`, preserving the original triple. `swapped` can use `MOV A,R5`, `XCH A,R7` and `MOV R5,A` before the jump. The exchange works in every PSW bank.
 
+```c
+__bit same(uint8_t a, uint8_t b) __keil { return a == b; }
+```
+
+Byte equality can use `XRL A,Rn` and `JNZ` after placing the other operand in ACC. The register operand follows PSW. A direct `CJNE A,direct` comparison against a fixed DATA register cell would break this property in other banks. `same` sets carry on equality and clears it on inequality. The regression suite checks both outcomes and compares two words that differ in just their high or low byte.
+
 ## C51 register helpers for typed pointers
 
 Add `--keil-helpers` to select short calls to the register primitives in [keil_slots.asm](sdcc/device/lib/mcs51/keil_slots.asm). This option defines `__SDCC_KEIL_HELPERS` and implies `--keil-generic-pointers`. Combine it with `--keil-data` for high-first words. It selects the same libraries and object layout marker as the corresponding data option. The compiler selects the calls inside `__keil` functions. Ordinary SDCC code generation handles expressions outside the matched forms.
