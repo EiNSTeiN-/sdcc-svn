@@ -459,6 +459,50 @@ def check_moves(cwd, cc, sim, flags):
                     expect(dump(out, 208, 1)[0], (0xc2 | bank << 3) + parity, "PSW and parity")
 
 
+def check_slot_byte(cwd, cc, sim, flags):
+    addr = compile_objects(cwd, cc, flags, ("slotbyte",))
+    data = image(cwd)
+    base = 0x46ff
+    load = addr["_keil_gptrload"].to_bytes(2, "big")
+    put = addr["_keil_gptrputbyte"]
+    expect(addr["write_byte"], 0x2350, "typed byte writer import")
+    for name, writer in (("begin_reply", put), ("with_entry", addr["write_byte"]), ("mark", put)):
+        tail = name == "mark"
+        if "--no-peep" not in flags:
+            want = (bytes.fromhex("90 46 ff 12") + load + bytes([0x74, 0xa7, 2 if tail else 0x12]) +
+                    writer.to_bytes(2, "big") + (b"" if tail else bytes.fromhex("90 46 ff 22")))
+            expect(bytes(data[addr[name]+i] for i in range(len(want))), want, name + " store sequence")
+        for bank in range(4):
+            # Write over the tag, high byte, low byte or the next byte.
+            # The import jumps to the library implementation for this test.
+            dest = base + bank
+            memory = bytearray([0xcd, 1, dest >> 8, dest & 255, 0x5b, 0x6c])
+            initial, setup = registers(bank, addr["stop"], {})
+            setup += ["set mem xram 0x46fe " + " ".join(map(str, memory)),
+                      f"set mem rom 0x2350 2 {put >> 8} {put & 255}"]
+            check_events(cwd, sim, addr[name], addr["stop"],
+                         [("read", base+i) for i in range(3)] + [("write", dest)],
+                         range(base-1, base+5), setup)
+            out, regs = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial,
+                                ["dump /h xram 0x46fe 0x4703 6", "dump /h sfr 224 224 1"])
+            saved = initial[8*bank:8*bank+8]
+            saved[1:4] = memory[1:4][::-1]
+            memory[1+bank] = 0xa7
+            expect(regs, saved, name + " active triple and untouched registers")
+            expect(dump(out, base-1, 6), memory, name + " slot and guards")
+            expect(dump(out, 224, 1)[0], 0xa7, name + " stored byte in ACC")
+            expect(dump(out, 128, 4)[2:], (dest if tail else base).to_bytes(2, "little"), name + " DPTR")
+    for bank in range(4):
+        for local in (0, 1):
+            initial, setup = registers(bank, addr["stop"], {5: local, 6: 0x57, 7: 0x13})
+            out, _ = execute(cwd, sim, setup, addr["constant"], addr["stop"], bank, initial)
+            expect(dump(out, 128, 4)[2:], (0x26e3 if local else 0x28).to_bytes(2, "little"),
+                   "DPTR return with two immediate paths")
+            out, _ = execute(cwd, sim, setup, addr["choose"], addr["stop"], bank, initial)
+            expect(dump(out, 128, 4)[2:], (base if local else 0x5713).to_bytes(2, "little"),
+                   "DPTR return with mixed paths")
+
+
 def check_named(cwd, cc, sim, flags):
     addr = compile_objects(cwd, cc, flags, ("named", "adapters"))
     base = 0x46fe

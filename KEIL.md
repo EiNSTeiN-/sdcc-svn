@@ -678,6 +678,37 @@ The optimized `publish` takes 28 bytes with the page-local declaration of `arm` 
 
 `snapshot` starts with `MOV DPL,R7` and `MOV DPH,R6` for the two-byte slot address. The loader returns the three-byte snapshot in R3, R2 and R1. The store preserves it for the return. A getter can also use `return mapping;` or `return *src;` and a setter can use `mapping = p;` or `*dst = p;`.
 
+### Writing through a slot and returning its address
+
+The [byte store example](sdcc/support/keil/slotbyte.c) uses two different pointer types. `stage.reply` is a three-byte generic pointer. `&stage.reply` is the two-byte XDATA address of that pointer. The caller can use the address to reload the slot after the write.
+
+```c
+typedef volatile uint8_t *byte_ptr;
+struct packet { uint8_t header[7]; byte_ptr reply; };
+volatile __xdata __at(0x46f8) struct packet stage;
+
+byte_ptr volatile __xdata *begin_reply(void) __keil __keil_regs(DPTR)
+{
+    *stage.reply = 0xa7;
+    return &stage.reply;
+}
+```
+
+With `--keil-helpers` and size optimization the function takes 15 bytes.
+
+```asm
+    mov   dptr,#(_stage + 7)
+    lcall __keil_gptrload
+    mov   a,#0xa7
+    lcall __keil_gptrputbyte
+    mov   dptr,#(_stage + 7)
+    ret
+```
+
+The loader reads 46ffh, 4700h and 4701h once each before the store. If the initial bytes are `01 47 00`, the write changes the slot to `01 a7 00`. R3:R2:R1 still hold the original pointer. DPTR returns 46ffh and R6:R7 survive. To use a particular writer, declare it with `__keil __keil_regs(VOID, R321, ACC) __keil_entry(0x2350)` and call `write_byte(stage.reply, 0xa7)` as in `with_entry`.
+
+The compiler selects this pair of helpers for a single-use pointer loaded from a directly addressable XDATA slot, followed by a literal byte store and either the function exit or a constant return. The optimized `void` function `mark` ends in `LJMP __keil_gptrputbyte` and takes 11 bytes. DPTR then holds the destination address. An immediate DPTR result needs only one load when all return paths supply constants or fixed addresses. A function like `choose` with a live pointer on another path keeps the common register transfer.
+
 ### Overlapping slots
 
 For ranges that may partially overlap, use the declarations in [`<mcs51/keil.h>`](sdcc/device/include/mcs51/keil.h). They take byte ranges in XDATA, destination first, and work with either data mode. They do not require `--keil-helpers`. The [implementations](sdcc/device/lib/mcs51/keil_moves.asm) read every source byte before the first store, including when the addresses are identical.

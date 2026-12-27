@@ -117,6 +117,7 @@ static struct
   } stack;
   set *sendSet;
   symbol *currentFunc;
+  bool directDptrReturn;
 }
 _G;
 
@@ -4155,6 +4156,23 @@ c51DptrStore (symbol *sym, iCode *first)
   return TRUE;
 }
 
+/* The epilogue normally publishes a two-byte C51 result from R6:R7.
+   If every return supplies an immediate, each path can load DPTR in
+   one instruction. A mixed function needs the usual common exit. */
+static bool
+c51DirectDptrReturn (iCode *entry, sym_link *ftype)
+{
+  const struct keil_registers *group = &keilRegisters[FUNC_KEIL_RESULT (ftype)];
+  iCode *ic;
+
+  if (group->width != 2 || group->reg[0] != C51_DPL || group->reg[1] != C51_DPH)
+    return FALSE;
+  for (ic = entry->next; ic && ic->op != ENDFUNCTION; ic = ic->next)
+    if (ic->op == RETURN && (!IC_LEFT (ic) || !c51Immediate (IC_LEFT (ic))))
+      return FALSE;
+  return TRUE;
+}
+
 /*-----------------------------------------------------------------*/
 /* genFunction - generated code for function entry                 */
 /*-----------------------------------------------------------------*/
@@ -4181,6 +4199,7 @@ genFunction (iCode * ic)
   c51FunctionEntry (sym, codeOutBuf);
   genLine.lineCurr->isLabel = 1;
   _G.currentFunc = sym;
+  _G.directDptrReturn = FUNC_KEIL_RESULT (ftype) && c51DirectDptrReturn (ic, ftype);
 
   if (FUNC_KEIL_HOMED (ftype))
     c51HomeParameters (sym);
@@ -4903,7 +4922,7 @@ genEndFunction (iCode * ic)
         }
       else
         {
-          if (FUNC_KEIL_RESULT (ftype))
+          if (FUNC_KEIL_RESULT (ftype) && !_G.directDptrReturn)
             c51TransferResult (ftype, TRUE);
           if (FUNC_CARRY_ZERO (ftype))
             {
@@ -5043,6 +5062,8 @@ genRet (iCode * ic, operand *value)
       if (!IS_OP_RUONLY (value))
         toCarry (value);
     }
+  else if (_G.directDptrReturn)
+    loadDptrFromOperand (value, FALSE);
   else if (FUNC_ISKEIL (_G.currentFunc->type))
     c51SendOne (value, c51ResultReg (_G.currentFunc->type->next));
   else
@@ -13081,6 +13102,32 @@ c51PublishedTest (iCode *store, operand *ptr)
   return TRUE;
 }
 
+/* A final *slot = byte needs just one snapshot, even if the byte
+   aliases the slot itself. Only a constant result or the function
+   exit may follow, so no live operand is lost across the helpers. */
+static bool
+c51SlotByteStore (iCode *load, operand *src, iCode *store, operand *ptr)
+{
+  iCode *end;
+
+  if (!POINTER_SET (store) || !isOperandEqual (IC_RESULT (store), ptr) ||
+      !IS_CHAR (operandType (ptr)->next) || IS_BITFIELD (operandType (ptr)->next) ||
+      !IS_OP_LITERAL (IC_RIGHT (store)) || operandSize (IC_RIGHT (store)) != 1)
+    return FALSE;
+  for (end = store->next; end && resultRemat (end); end = end->next)
+    ;
+  if (!end || !((end->op == LABEL && IC_LABEL (end) == returnLabel) ||
+                (end->op == RETURN && IC_LEFT (end) && c51Immediate (IC_LEFT (end)))))
+    return FALSE;
+
+  c51LoadAddress (load, src);
+  emitcode ("lcall", "__keil_gptrload");
+  emitcode ("mov", "a,#0x%02x", (unsigned)operandLitValueUll (IC_RIGHT (store)) & 0xff);
+  emitcode ("lcall", "__keil_gptrputbyte");
+  store->generated = 1;
+  return TRUE;
+}
+
 /* A slot load can feed the R3:R2:R1 argument of a direct call. The
    same triple can pass straight from a RECEIVE through a slot store
    into the call. Staging that value in other registers before a read
@@ -13111,6 +13158,8 @@ c51PassSlot (iCode *first)
     }
   else if (!(src = c51XdataSource (first)))
     return FALSE;
+  else if (c51SlotByteStore (first, src, ic, tmp))
+    return TRUE;
 
   for (; ic && ic->op != SEND; ic = ic->next)
     {
