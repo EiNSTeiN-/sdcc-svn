@@ -280,6 +280,17 @@ In the short branch, `route(0, channel, 0, next.size)` clears R3:R2:R1 before re
 
 The assembler keeps versioned `;!C51` records after the XH3 symbol table. The linker reserves the block and compares the address, space, register prefix and argument layout across C modules. A missing or conflicting declaration fails the link. A stock linker reports an undefined `__sdcc_c51_v1`. Assembly imports need separate checks. These records describe the binary interface and do not replace C type checking.
 
+For a callback supplied at runtime, put the layout on the pointer type. The compiler reserves the full block at an indirect call even if no function in the link names the target.
+
+```c
+typedef uint8_t (*dispatch)(uint8_t, uint8_t)
+    __keil __keil_params(__xdata, 0x4000, 1, 10);
+dispatch volatile __xdata __at(0x4567) active;
+uint8_t invoke(void) { return active(7, 9); }
+```
+
+The caller writes 9 to 4001h, loads the CODE address from 4567h and 4568h, and passes 7 in R7. With `--xram-loc 0x4000` the first ordinary XDATA array in the [indirect call test](sdcc/support/keil/extended.py) starts at 400ah. The linker cannot check the signature of an externally supplied target. Its code must honor the declared layout.
+
 ### Named register groups
 
 Use `__keil_regs(result, first, second, third)` when a helper has its own register convention. Omit groups for arguments that are absent. The layout applies to declarations, definitions and function pointer types. For example, the same C call can reach a library routine or a bound CODE entry.

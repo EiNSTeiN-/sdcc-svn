@@ -460,7 +460,7 @@ def check_control(cwd, cc, stock):
 
 def main():
     from overlays import check_overlays, check_overlay_errors, check_ordinary
-    from extended import (check_blocks, check_block_errors, check_trailing, check_banks, check_bank_errors,
+    from extended import (check_blocks, check_block_errors, check_indirect_blocks, check_trailing, check_banks, check_bank_errors,
                           check_moves, check_named, check_named_errors, check_groups, check_combined)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
@@ -508,6 +508,7 @@ def main():
         check_named_errors(cwd, args.cc, args.stock)
         check_groups(cwd, args.cc, args.sim)
         check_block_errors(cwd, args.cc, args.stock)
+        check_indirect_blocks(cwd, args.cc, args.sim)
         check_mixed(cwd, args.cc)
         check_signatures(cwd, args.cc)
         if args.stock:

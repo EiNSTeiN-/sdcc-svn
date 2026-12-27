@@ -4,7 +4,29 @@
 #include "gen.h"
 #include "dbuf_string.h"
 
-static set *privateInterfaces;
+static set *privateInterfaces, *indirectBlocks;
+
+/* A callback loaded from memory need not have a named declaration or
+   definition in this link. Its function type still owns the whole
+   parameter block, including any scratch space used by the callee. */
+void
+c51IndirectCall (sym_link *type)
+{
+  if (IS_FUNC (type) && FUNC_KEIL_SPACE (type))
+    addSetIfnotP (&indirectBlocks, type);
+}
+
+static void
+c51ReserveBlock (FILE *of, sym_link *type)
+{
+  value *arg;
+  unsigned size = FUNC_KEIL_SPAN (type);
+  if (!size)
+    for (arg = FUNC_ARGS (type); arg; arg = arg->next)
+      size += getSize (arg->type);
+  fprintf (of, ";!C51 reserve %c %u %u\n",
+           FUNC_KEIL_SPACE (type) == S_XDATA ? 'X' : 'I', FUNC_KEIL_BASE (type), size);
+}
 
 static void
 c51Layout (FILE *of, sym_link *type)
@@ -38,11 +60,16 @@ void
 c51Interfaces (FILE *of)
 {
   symbol *sym;
-  bool marked = options.keil_overlays;
+  sym_link *block;
+  bool marked = options.keil_overlays || indirectBlocks;
   set *functions = privateInterfaces ? unionSets (privateInterfaces, publics, THROW_DEST) : publics;
 
   if (marked)
-    fprintf (of, "\t.globl __sdcc_c51_v1\n;!C51 v1\n;!C51 overlays\n");
+    fprintf (of, "\t.globl __sdcc_c51_v1\n;!C51 v1\n");
+  if (options.keil_overlays)
+    fprintf (of, ";!C51 overlays\n");
+  for (block = setFirstItem (indirectBlocks); block; block = setNextItem (indirectBlocks))
+    c51ReserveBlock (of, block);
   for (sym = setFirstItem (functions); sym; sym = setNextItem (functions))
     {
       sym_link *t = sym->type;
@@ -57,13 +84,7 @@ c51Interfaces (FILE *of)
           marked = TRUE;
         }
       if (FUNC_KEIL_SPACE (t))
-        {
-          unsigned size = 0;
-          for (arg = FUNC_ARGS (t); arg; arg = arg->next)
-            size += getSize (arg->type);
-          fprintf (of, ";!C51 reserve %c %u %u\n",
-                   FUNC_KEIL_SPACE (t) == S_XDATA ? 'X' : 'I', FUNC_KEIL_BASE (t), FUNC_KEIL_SPAN (t) ? FUNC_KEIL_SPAN (t) : size);
-        }
+        c51ReserveBlock (of, t);
       if (FUNC_KEIL_GATE (t) && FUNC_HASBODY (t))
         fprintf (of, ";!C51 bank %u %u\n", FUNC_KEIL_BANK (t), FUNC_KEIL_TAGGED (t));
       if (IS_STATIC (sym->etype))

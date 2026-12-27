@@ -138,6 +138,39 @@ void main(void) { scratch[1] = sum(1, 2); }
         expect(symbols(cwd)["scratch"], 15, "argument block including private callee scratch")
 
 
+def check_indirect_blocks(cwd, cc, sim):
+    """Reserve a callback's block even when the target is outside the link."""
+    flags = ["-mmcs51", "--model-large", "--keil-data", "--xram-loc", "0x4000"]
+    for params, size in (("0x4000", 2), ("__xdata, 0x4000, 1, 10", 10)):
+        (cwd / "indirect.c").write_text("""
+typedef unsigned char byte;
+typedef byte (*dispatch)(byte, byte) __keil __keil_params(%s);
+dispatch volatile __xdata __at(0x4567) active;
+volatile __xdata byte storage[16];
+void stop(void) {}
+void main(void)
+{
+    storage[1] = 19;
+    storage[2] = active(7, 9);
+    stop();
+}
+""" % params)
+        for options in ([], ["--keil-overlays", "--stack-auto", "--no-peep"]):
+            run(cwd, cc, *flags, *options, "-o", "app.ihx", "indirect.c")
+            addr = symbols(cwd)
+            expect(addr["storage"], 0x4000 + size, "external callback reservation")
+            # A separately supplied callee stores R7 at 4000h, reads the
+            # second argument at 4001h and returns their sum in R7.
+            out = simulate(cwd, sim, [
+                "set mem rom 0x2345 0x90 0x40 0x00 0xef 0xf0 0xa3 0xe0 0x2f 0xff 0x22",
+                "set mem xram 0x4567 0x23 0x45", "set mem xram 0x4002 1 2 3 4 5 6 7 8",
+                f"break {addr['stop']}", "step 40000",
+                f"dump /h xram 0x4000 {0x4000 + size + 2} {size + 3}"])
+            expect(dump(out, 0x4000, size + 3),
+                   bytes([7, 9, *range(1, size - 1), 0, 19, 16]),
+                   "callback arguments, scratch, startup and live global")
+
+
 def image(cwd):
     """Decode linear addresses independently of the linker's map."""
     data = {}
