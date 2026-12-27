@@ -3726,6 +3726,16 @@ genCall (iCode * ic)
       ic->next->generated = forward->generated = 1;
       assignResultGenerated = TRUE;
     }
+  else if (FUNC_ISKEIL (dtype) && FUNC_KEIL_RESULT (dtype) &&
+           keilRegisters[FUNC_KEIL_RESULT (dtype)].width == 1 &&
+           keilRegisters[FUNC_KEIL_RESULT (dtype)].reg[0] == C51_ACC &&
+           IS_ITEMP (IC_RESULT (ic)) && operandSize (IC_RESULT (ic)) == 1 &&
+           OP_SYMBOL (IC_RESULT (ic))->accuse && !OP_SYMBOL (IC_RESULT (ic))->nRegs)
+    {
+      /* A temporary allocated to ACC already holds this result. Keep
+         DPTR on the byte that was just read. */
+      accuse = assignResultGenerated = TRUE;
+    }
   else if ((IS_ITEMP (IC_RESULT (ic)) &&
        !IS_BIT (OP_SYM_ETYPE (IC_RESULT (ic))) &&
        (OP_SYMBOL (IC_RESULT (ic))->nRegs ||
@@ -12938,19 +12948,110 @@ c51FreeTriple (iCode *ic, operand *tmp)
   return r > R1_IDX;
 }
 
-/* Load a generic argument directly into the triple used by a direct
-   call. Every other operand must be an immediate, in either SEND
-   order, so the sender cannot need the triple as another source. */
-static bool
-c51PassSlot (iCode *load)
+/* Fold only constant, single-use calculations of a field address. */
+static iCode *
+c51FieldAddress (iCode *ic, operand **address, unsigned *displacement)
 {
-  iCode *send = NULL, *call;
-  operand *src, *tmp = IC_RESULT (load);
-  if (_G.sendSet || !load->next || load->next->op != SEND || !IS_ITEMP (tmp) ||
-      !c51Generic (tmp) || bitVectnBitsOn (OP_USES (tmp)) != 1 ||
-      bitVectnBitsOn (OP_DEFS (tmp)) != 1 || !c51FreeTriple (load, tmp))
+  operand *ptr = *address;
+  unsigned offset = 0;
+  while (ic && (ic->op == '+' || ic->op == '-') && isOperandEqual (IC_LEFT (ic), ptr) &&
+         IS_OP_LITERAL (IC_RIGHT (ic)))
+    {
+      unsigned step = (unsigned)operandLitValueUll (IC_RIGHT (ic));
+      ptr = IC_RESULT (ic);
+      if (!IS_ITEMP (ptr) || !c51Generic (ptr) || bitVectnBitsOn (OP_USES (ptr)) != 1)
+        return NULL;
+      offset = (offset + (ic->op == '+' ? step : -step)) & 0xffff;
+      ic = ic->next;
+    }
+  *address = ptr;
+  *displacement = offset;
+  return ic;
+}
+
+/* Both a typed byte test and an explicit offset helper can consume
+   the received pointer immediately after publication. Do not use a
+   scratch Rn to test the byte, since the following branch can read
+   another member of the same IDATA object. */
+static bool
+c51PublishedTest (iCode *store, operand *ptr)
+{
+  unsigned offset;
+  int bit;
+  char condition[8];
+  iCode *ic, *mask, *branch;
+  iCode *read = c51FieldAddress (store->next, &ptr, &offset);
+  if (!read || !c51Read (read) || !isOperandEqual (IC_LEFT (read), ptr) ||
+      !IS_CHAR (operandType (ptr)->next) || IS_BITFIELD (operandType (ptr)->next) ||
+      !IS_ITEMP (IC_RESULT (read)) || operandSize (IC_RESULT (read)) != 1 ||
+      bitVectnBitsOn (OP_USES (IC_RESULT (read))) != 1)
     return FALSE;
-  for (call = load->next; call && call->op == SEND; call = call->next)
+  mask = read->next;
+  if (!mask || mask->op != BITWISEAND || !isOperandEqual (IC_LEFT (mask), IC_RESULT (read)) ||
+      !IS_OP_LITERAL (IC_RIGHT (mask)) || !IS_ITEMP (IC_RESULT (mask)) ||
+      bitVectnBitsOn (OP_USES (IC_RESULT (mask))) != 1)
+    return FALSE;
+  bit = isLiteralBit (operandLitValueUll (IC_RIGHT (mask)));
+  branch = mask->next;
+  if (bit < 1 || bit > 8 || !branch || branch->op != IFX ||
+      !isOperandEqual (IC_COND (branch), IC_RESULT (mask)))
+    return FALSE;
+
+  rtrackLoadDptrWithSym (OP_SYMBOL (IC_RESULT (store))->rname);
+  emitcode ("lcall", "__keil_gptrstore");
+  if (offset)
+    emitcode ("mov", "dptr,#0x%04x", offset);
+  emitcode ("lcall", offset ? "__keil_gptrgetoff" : "__keil_gptrgetbyte");
+  sprintf (condition, "acc.%d", bit - 1);
+  genIfxJump (branch, condition, NULL, NULL, NULL, NULL);
+  for (ic = store; ic != branch; ic = ic->next)
+    ic->generated = 1;
+  return TRUE;
+}
+
+/* A slot load can feed the R3:R2:R1 argument of a direct call. The
+   same triple can pass straight from a RECEIVE through a slot store
+   into the call. Staging that value in other registers before a read
+   could overwrite the pointed-to byte when the source is in IDATA.
+   Follow only single-use copies and representation-preserving casts.
+   Other arguments must be immediates in either SEND order. */
+static bool
+c51PassSlot (iCode *first)
+{
+  iCode *send = NULL, *call, *ic, *store = NULL;
+  operand *src = NULL, *tmp = IC_RESULT (first);
+  bool received = first->op == RECEIVE;
+  if (_G.sendSet || !first->next || !IS_ITEMP (tmp) || !c51Generic (tmp) ||
+      bitVectnBitsOn (OP_USES (tmp)) != (received ? 2 : 1) ||
+      bitVectnBitsOn (OP_DEFS (tmp)) != 1 || !c51FreeTriple (first, tmp))
+    return FALSE;
+
+  ic = first->next;
+  if (received)
+    {
+      if (first->argreg < C51_ARG_BASE || c51ArgByte (first->argreg, 0, TRUE) != 1 ||
+          !IS_ASSIGN_ICODE (ic) || !isOperandEqual (IC_RIGHT (ic), tmp) || !c51Slot (IC_RESULT (ic)))
+        return FALSE;
+      store = ic;
+      if (c51PublishedTest (store, tmp))
+        return TRUE;
+      ic = ic->next;
+    }
+  else if (!(src = c51XdataSource (first)))
+    return FALSE;
+
+  for (; ic && ic->op != SEND; ic = ic->next)
+    {
+      if (resultRemat (ic))
+        continue;
+      if ((!IS_ASSIGN_ICODE (ic) && !c51PointerCast (ic)) || !isOperandEqual (IC_RIGHT (ic), tmp))
+        return FALSE;
+      tmp = IC_RESULT (ic);
+      if (!IS_ITEMP (tmp) || !c51Generic (tmp) || bitVectnBitsOn (OP_USES (tmp)) != 1 ||
+          bitVectnBitsOn (OP_DEFS (tmp)) != 1)
+        return FALSE;
+    }
+  for (call = ic; call && call->op == SEND; call = call->next)
     {
       if (!send && call->argreg >= C51_ARG_BASE && isOperandEqual (IC_LEFT (call), tmp) &&
           c51ArgByte (call->argreg, 0, FALSE) == 1)
@@ -12961,12 +13062,20 @@ c51PassSlot (iCode *load)
   if (!send || !call || call->op != CALL || !FUNC_ISKEIL (operandType (IC_LEFT (call))) ||
       call->parmBytes || options.useXstack)
     return FALSE;
-  src = c51XdataSource (load);
-  if (!src)
-    return FALSE;
-  saveRegisters (send);
-  c51LoadAddress (load, src);
-  emitcode ("lcall", "__keil_gptrload");
+
+  if (received)
+    {
+      rtrackLoadDptrWithSym (OP_SYMBOL (IC_RESULT (store))->rname);
+      emitcode ("lcall", "__keil_gptrstore");
+    }
+  else
+    {
+      saveRegisters (call);
+      c51LoadAddress (first, src);
+      emitcode ("lcall", "__keil_gptrload");
+    }
+  for (first = first->next; first != ic; first = first->next)
+    first->generated = 1;
   send->generated = 1;
   return TRUE;
 }
@@ -13114,27 +13223,6 @@ c51SlotEntry (iCode *ic)
   emitcode ("lcall", "__keil_gptrstore");
   receive->generated = store->generated = 1;
   return TRUE;
-}
-
-/* Fold only constant, single-use calculations of a field address. */
-static iCode *
-c51FieldAddress (iCode *ic, operand **address, unsigned *displacement)
-{
-  operand *ptr = *address;
-  unsigned offset = 0;
-  while (ic && (ic->op == '+' || ic->op == '-') && isOperandEqual (IC_LEFT (ic), ptr) &&
-         IS_OP_LITERAL (IC_RIGHT (ic)))
-    {
-      unsigned step = (unsigned)operandLitValueUll (IC_RIGHT (ic));
-      ptr = IC_RESULT (ic);
-      if (!IS_ITEMP (ptr) || !c51Generic (ptr) || bitVectnBitsOn (OP_USES (ptr)) != 1)
-        return NULL;
-      offset = (offset + (ic->op == '+' ? step : -step)) & 0xffff;
-      ic = ic->next;
-    }
-  *address = ptr;
-  *displacement = offset;
-  return ic;
 }
 
 /* Several fields may share a subobject address. Trace each constant
@@ -13532,10 +13620,10 @@ gen51Code (iCode * lic)
       if (options.keil_helpers && currFunc && FUNC_ISKEIL (currFunc->type))
         {
           if ((ic->op == '=' || ic->op == GET_VALUE_AT_ADDRESS) &&
-              ((!options.nopeep && (c51BlockByte (ic) || c51PassSlot (ic))) || c51SlotTransfer (ic, FALSE)))
+              ((!options.nopeep && c51BlockByte (ic)) || c51PassSlot (ic) || c51SlotTransfer (ic, FALSE)))
             continue;
           if (ic->op == RECEIVE && (!ic->prev || ic->prev->op != RECEIVE) &&
-              (c51SlotEntry (ic) || c51FieldAccess (ic)))
+              (c51PassSlot (ic) || c51SlotEntry (ic) || c51FieldAccess (ic)))
             continue;
         }
 

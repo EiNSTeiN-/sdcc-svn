@@ -493,7 +493,9 @@ def main():
                             move_flags += ["--nogcse", "--nolabelopt", "--noinvariant",
                                            "--noinduction", "--noloopreverse", "--nolospre"]
                         check_moves(cwd, args.cc, args.sim, move_flags)
-                        check_named(cwd, args.cc, args.sim, [*flags, mode] + (["--keil-helpers"] if peep else []))
+                        check_named(cwd, args.cc, args.sim, [*flags, mode, "--keil-helpers"])
+                        if not peep:
+                            check_named(cwd, args.cc, args.sim, [*flags, mode])
                         if mode == "--keil-data":
                             extended = [*flags, mode] + (["--keil-helpers"] if peep else [])
                             check_blocks(cwd, args.cc, args.sim, extended)

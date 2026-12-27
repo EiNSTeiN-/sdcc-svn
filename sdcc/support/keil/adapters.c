@@ -50,5 +50,16 @@ void conditional(reader_ptr p, register volatile uint8_t value)
     _keil_copy2(&record[4], saved);
 }
 
+/* The ordinary field expression can keep the same live triple. */
+void conditional_field(reader_ptr p, register volatile uint8_t value)
+    __keil __keil_regs(VOID, R321, R5)
+{
+    saved = p;
+    if (p[2] & 0x40)
+        record[0] = value;
+    else
+        record[0] = 0;
+}
+
 void stop(void) {}
 void main(void) { stop(); }

@@ -343,6 +343,44 @@ uint8_t selected(reader_ptr p, register volatile uint8_t value)
 
 This special form has no address. Each use observes the register at that point, including changes made by intervening calls. Use an ordinary parameter to retain the entry value. The [conditional test](sdcc/support/keil/adapters.c) also writes through an alias of the saved pointer and reloads all three bytes before copying.
 
+### Saving a pointer before testing a flag
+
+With `--keil-data --keil-helpers --opt-code-size`, a direct assignment to a volatile XDATA slot followed by a single-bit test can use the incoming R3:R2:R1 throughout.
+
+```c
+reader_ptr volatile __xdata __at(0x4810) saved;
+volatile __xdata __at(0x480e) uint8_t record[6];
+
+void conditional_field(reader_ptr p, register volatile uint8_t value)
+    __keil __keil_regs(VOID, R321, R5)
+{
+    saved = p;
+    if (p[2] & 0x40)
+        record[0] = value;
+    else
+        record[0] = 0;
+}
+```
+
+The optimized entry starts with
+
+```asm
+    mov   dptr,#_saved
+    lcall __keil_gptrstore
+    mov   dptr,#0x0002
+    lcall __keil_gptrgetoff
+    jnb   acc.6,disabled
+    mov   dptr,#_record
+    mov   a,r5
+    movx  @dptr,a
+```
+
+The address of `saved` goes in DPTR. The store preserves the incoming triple for the indexed read. Writing `_keil_read_at(p, 2)` selects `__keil_read_at`, an alias of `__keil_gptrgetoff` in the supplied runtime. An existing CODE image can bind the store to PSTXDATA and either offset read to CLDOPTR when those routines have the documented effects.
+
+The distinction matters when `p[2]` names an IDATA byte occupied by active R4, R6 or R7. Staging the pointer in those registers would overwrite the flag before reading it. The [test](sdcc/support/keil/adapters.c) exercises both branches in every PSW bank, including with `--no-peep`. A later use of `saved` after writing `record[3]` must read the slot again because the store changed its high address byte. A direct call such as `_keil_copy2(&record[4], saved)` can load that slot with `__keil_gptrload` (PLDXDATA) straight into R3:R2:R1.
+
+This forwarding requires a directly addressable slot and either an immediate, single-use byte test with a constant offset and one-bit mask or a direct call taking the triple with only constant additional arguments. Check other expressions separately if IDATA aliases the active register bank.
+
 ### Typed runtime calls
 
 The [header](sdcc/device/include/mcs51/keil.h) and [runtime](sdcc/device/lib/mcs51/keil_named.asm) work with either C51 layout. These explicit calls do not require `--keil-helpers`. The following are effects at the library return, before a C caller moves the result. Registers omitted from the effects are preserved. Parity follows ACC. Only the two additions change the arithmetic flags. The word and long transfers always use high-first byte order.

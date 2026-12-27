@@ -450,6 +450,34 @@ def check_named(cwd, cc, sim, flags):
             k = bank*8
             expect(regs[:k]+regs[k+8:], initial[:k]+initial[k+8:], "conditional inactive banks")
             expect(dump(result, 0x81, 1)[0], 0x6f, "conditional stack")
+        if "--keil-helpers" in flags:
+            # The IDATA source can alias an active register. Even a
+            # temporary move through R4, R6 or R7 before the flag read
+            # would change the selected branch. Check the actual value
+            # seen by the callee as well as the register file on entry.
+            for name, bit in (("conditional", 0), ("conditional_field", 6)):
+                prefix = (bytes.fromhex("90 48 10 12") + addr["_keil_gptrstore"].to_bytes(2, "big") +
+                          bytes.fromhex("90 00 02 12") + addr["_keil_read_at"].to_bytes(2, "big") +
+                          bytes([0x20 if "--no-peep" in flags else 0x30, 0xe0 + bit]))
+                expect(bytes(data[addr[name]+i] for i in range(len(prefix))), prefix,
+                       "publication, offset read and bit test")
+                for r in (4, 6, 7):
+                    for flag in (0, 1):
+                        k = bank*8
+                        initial, setup = registers(bank, addr["stop"],
+                                                   {1: k+r-2, 2: 1, 3: 0, 5: 0xa7, r: 0x28 | (flag << bit)})
+                        at = addr["_keil_read_at"]
+                        out = simulate(cwd, sim, [*setup, f"break {at}", f"break {addr['stop']}",
+                                                  f"pc {addr[name]}", "step 5000",
+                                                  "dump /h iram 0 31 32", "step 5000",
+                                                  "dump /h xram 0x480e 0x480e 1", "dump /h iram 0 31 32"])
+                        before, sep, after = out.partition(f"Stop at 0x{addr['stop']:06x}:")
+                        if not sep or f"Stop at 0x{at:06x}:" not in before:
+                            raise AssertionError(out[-900:])
+                        before = before.rsplit(f"Stop at 0x{at:06x}:", 1)[1]
+                        expect(dump(before, 0, 32), initial, "live triple and untouched IDATA")
+                        expect(dump(after, 0x480e, 1)[0], 0xa7 * flag, "flag from active R%d" % r)
+                        expect(dump(after, 0, 32)[k+6:k+8], initial[k+6:k+8], "slot reload preserves pair")
         where = addr["at"]
         expect(call("indirect", {**pointer, 4: 0, 5: 5},
                     [setup_word(0x4200, where)])[0][7], contents[5],
