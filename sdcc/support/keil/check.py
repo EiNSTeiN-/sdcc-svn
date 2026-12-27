@@ -115,6 +115,143 @@ def check_mixed(cwd, cc):
         raise AssertionError(message)
 
 
+def check_registers(cwd, cc, simulator, flags, mode):
+    addr = compile_objects(cwd, cc, [*flags, mode], ("registers", "calls"))
+    order = "big" if mode == "--keil-data" else "little"
+    code = (cwd / "calls.asm").read_text()
+    if not re.search(r"^\s*acall\s+_arm\b", code, re.M):
+        raise AssertionError("missing page-local call")
+    if "--no-peep" not in flags:
+        start = addr["product"]
+        out = simulate(cwd, simulator, [f"dump /h rom {start} {start+9} 10"])
+        expect(dump(out, start, 10), bytes.fromhex("90 46 71 e0 75 f0 ff a4 ff 22"),
+               "optimized active-bank multiply")
+
+    # Enter the compiled function with a synthetic caller-supplied register
+    # file and return address. No matching C caller can conceal a wrong ABI.
+    checks = []
+
+    def invoke(name, args=None, result=None, *, writes=None, cy=None, product=None, word=0):
+        start = addr[name]
+        stop = addr["stop"]
+        values = bytearray((17 * n + 35) & 255 for n in range(32))
+        base = 8 * bank
+        for n, v in (args or {}).items():
+            values[base+n] = v
+        target = addr["read_at"].to_bytes(2, order)
+        setup = [
+            "set mem iram 0 " + " ".join(map(str, values)),
+            f"set mem iram 0x70 {stop & 255} {stop >> 8}",
+            "set mem sfr 0x81 0x71",
+            f"set mem sfr 0xd0 {0xc2 | (bank << 3)}",
+            f"set mem xram 0x4671 {product if product is not None else 3} 0",
+            f"set mem xram 0x4680 {target[0]} {target[1]}",
+            "set mem xram 0x4684 " + " ".join(map(str, word.to_bytes(2, order))),
+            "set mem xram 0x4402 0x46 0x3b",
+        ]
+        commands = [f"run {start} {stop}", "dump /h iram 0 31 32",
+                    "dump /h sfr 128 131 4", "dump /h sfr 208 208 1",
+                    "dump /h sfr 224 224 1", "dump /h sfr 240 240 1"]
+        for a, data in (writes or {}).items():
+            commands.append(f"dump /h xram {a} {a+len(data)-1} {len(data)}")
+        check = f"{name}, bank {bank}"
+
+        def verify(output):
+            observed = dump(output, 0, 32)
+            sfr = dump(output, 128, 4)
+            psw = dump(output, 208, 1)[0]
+            expect(sfr[1], 0x6f, check + " stack")
+            expect(psw & 0x18, base, check + " PSW bank")
+            expect(observed[:base]+observed[base+8:], values[:base]+values[base+8:],
+                   check + " inactive banks")
+            for n, v in (result or {}).items():
+                expect(observed[base+n], v, check + f" R{n}")
+            for a, data in (writes or {}).items():
+                expect(dump(output, a, len(data)), data, check + f" XDATA {a:04x}")
+            if cy is not None:
+                expect(psw >> 7, cy, check + " carry")
+            if product is not None:
+                high, low = divmod(product * 255, 256)
+                values[base+7] = low
+                expect(observed, values, check + " registers")
+                expect(sfr[2:], bytes.fromhex("71 46"), check + " DPTR")
+                expect(dump(output, 224, 1)[0], low, check + " ACC")
+                expect(dump(output, 240, 1)[0], high, check + " B")
+                expect(psw, 0x42 | base | (4 if high else 0) | (bin(low).count("1") & 1),
+                       check + " MUL flags")
+            if name == "bridge":
+                expect(sfr[2], 0xfd, check + " native DPL")
+            if name == "read_remaining":
+                expected = ((word - 1) >> 8) & 255
+                expect(dump(output, 224, 1)[0], expected, check + " subtraction result")
+                if order == "big":
+                    expect(sfr[2:], bytes.fromhex("85 46"), check + " word cursor")
+
+        checks.append((["reset"] + setup + commands, verify))
+
+    ptr = {3: 1, 2: 0x43, 1: 0xfe}
+    hi, lo = (0x46, 0x3b) if order == "big" else (0x3b, 0x46)
+    for bank in range(4):
+        for n in (0, 1, 2, 127, 255):
+            invoke("product", product=n)
+        for n in (0, 1, 0x100, 0x8000, 0xffff):
+            invoke("read_remaining", result={6: n >> 8, 7: n & 255}, word=n, cy=int(n == 0))
+        invoke("count", ptr, {6: hi, 7: lo})
+        invoke("direct_reader", result={6: hi, 7: lo})
+        invoke("read_known", {6: 0x44, 7: 2}, {6: hi, 7: lo})
+        invoke("update", {**ptr, 6: 0x3d, 7: 0x5c}, writes={0x4402: (0x3d5c).to_bytes(2, order)})
+        invoke("merge", {7: 0x66, 5: 0x85}, {7: 0xe5})
+        invoke("combine", {7: 0x61, 5: 0x52, 3: 3}, {7: 0xb6})
+        invoke("wide", {4: 0x31, 5: 0x42, 6: 0x58, 7: 0xf3},
+               {4: 0x3b, 5: 0x4d, 6: 0x65, 7: 0})
+        invoke("next_byte", ptr, {3: 1, 2: 0x44, 1: 2})
+        invoke("relay", ptr, {6: 0x5a, 7: 0x93}, writes={0x4402: (0x5a93).to_bytes(2, order)})
+        invoke("call_reader", ptr, {7: 0x46})
+        invoke("invoke", result={7: 0xe5})
+        invoke("finish", cy=1, writes={0x4672: bytes([0x57])})
+        invoke("call_finish", result={7: 0x23})
+    bank = 0
+    invoke("bridge")
+
+    # Batch calls to avoid starting a simulator for each independent check.
+    # An exec file also prevents console input echo splitting a memory dump.
+    script = cwd / "registers.cmd"
+    script.write_text("\n".join(cmd for steps, _ in checks for cmd in steps) + "\n")
+    output = simulate(cwd, simulator, ['exec "registers.cmd"'])
+    chunks = re.split(rf"(?m)^Stop at 0x0*{addr['stop']:x}: .*Breakpoint", output)[1:]
+    if len(chunks) != len(checks):
+        raise AssertionError(f"Expected {len(checks)} returns, observed {len(chunks)}\n{output[-800:]}")
+    for (_, verify), chunk in zip(checks, chunks):
+        verify(chunk)
+
+
+def check_signatures(cwd, cc):
+    invalid = [
+        "void f(unsigned char a, ...) __keil;",
+        "void f(unsigned char a, char b, int c, char d) __keil;",
+        "void f(long n, int m) __keil;",
+        "void f(char *a, char *b) __keil;",
+        "void f(int a) __keil __using(2);",
+        "void f(void) __acall __banked;",
+        "void f(__bit b) __keil;",
+        "long long f(void) __keil;",
+        "int f(void) __carry_zero;",
+        "void f(void) __keil __carry_zero;",
+    ]
+    for src in invalid + ["void f(char *p) __keil;", "char *f(void) __keil;"]:
+        (cwd / "bad.c").write_text(src + "\n")
+        flags = ["--keil-data"] if src in invalid else []
+        msg = run(cwd, cc, "-mmcs51", *flags, "-c", "bad.c", reject=True)
+        if "error 272" not in msg:
+            raise AssertionError(f"{src}\n{msg}")
+    for mismatch, error in (("char f(char x) { return x; }", "error 98"),
+                            ("char (*cb)(char) = f;", "error 78")):
+        (cwd / "bad.c").write_text("char f(char) __keil;\n" + mismatch + "\n")
+        msg = run(cwd, cc, "-mmcs51", "-c", "bad.c", reject=True)
+        if error not in msg:
+            raise AssertionError(msg)
+
+
 def check_control(cwd, cc, stock):
     for name in ("access", "objects"):
         src = HERE / (name + ".c")
@@ -148,10 +285,13 @@ def main():
                         flags.append("--no-peep")
                     print(model, mode, "peephole" if peep else "no peephole", flush=True)
                     check_objects(cwd, args.cc, args.sim, flags, mode)
+                    if model != "huge":
+                        check_registers(cwd, args.cc, args.sim, flags, mode)
         check_mixed(cwd, args.cc)
+        check_signatures(cwd, args.cc)
         if args.stock:
             check_control(cwd, args.cc, args.stock)
-    print("All object, access-order and mixed-link checks passed.")
+    print("All object, access-order, register and mixed-link checks passed.")
 
 
 if __name__ == "__main__":

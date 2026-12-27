@@ -607,6 +607,8 @@ struct
      "multiple incompatible calling conventions for '%s'", 0},
   { W_SFR_ADDRESS, ERROR_LEVEL_WARNING,
      "unsupported address of __sfr taken", 0},
+  { E_C51_INTERFACE, ERROR_LEVEL_ERROR,
+     "unsupported MCS-51 interface: %s", 0},
 };
 
 /* -------------------------------------------------------------------------------

@@ -231,6 +231,11 @@ termScanAtFunc (const lineNode *pl, int rIdx)
 
   if (!isFunc (pl))
     return S4O_CONTINUE;
+  ftype = operandType (IC_LEFT (pl->ic));
+  if (IS_FUNCPTR (ftype))
+    ftype = ftype->next;
+  if (IS_FUNC (ftype) && FUNC_ISKEIL (ftype))
+    return S4O_ABORT; /* arguments may remain live in the selected register bank */
   // let's assume calls to literally given locations use the default
   // most notably :  (*(void (*)()) 0) ();  see bug 1749275
   if (IS_VALOP (IC_LEFT (pl->ic)))
@@ -513,6 +518,8 @@ scan4op (lineNode **pl, const char *pReg, const char *untilOp,
                   return S4O_ABORT;  /* not a function? */
                 if (FUNC_CALLEESAVES (currFunc->type))
                   return S4O_ABORT; /* returning from callee saves function */
+                if (FUNC_ISKEIL (currFunc->type))
+                  return S4O_ABORT; /* C51 results can occupy R1 through R7 */
                 if (getSize(currFunc->etype) > 4)
                   {
                     for (unsigned i = 0; i < getSize(currFunc->etype); i++)

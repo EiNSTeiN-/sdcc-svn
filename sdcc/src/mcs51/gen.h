@@ -25,6 +25,12 @@
 #ifndef SDCCGEN51_H
 #define SDCCGEN51_H
 
+/* SEND / RECEIVE normally encode DPTR, bank 1 or bit parameters. In the
+   disjoint C51 range the low bits identify the least significant register.
+   Only a generic pointer starts at R1 and grows towards R3. */
+#define C51_ARG_BASE 32
+#define C51_REG(lsb, byte) ((lsb) == 1 ? 1 + (byte) : (lsb) - (byte))
+
 enum
 {
   AOP_LIT = 1,

@@ -3675,10 +3675,13 @@ geniCodeReceive (value * args, operand * func)
 
           /* we will use it after all optimizations
              and before liveRange calculation */
-          if (!sym->addrtaken && !IS_VOLATILE (sym->etype))
+          /* A pointer to a volatile object need not be spilled at a C51
+             boundary. A volatile pointer itself must still be sampled. */
+          bool c51 = FUNC_ISKEIL (currFunc->type);
+          if (!sym->addrtaken && !IS_VOLATILE (c51 ? sym->type : sym->etype))
             {
 
-              if ((IN_FARSPACE (SPEC_OCLS (sym->etype)) && !TARGET_HC08_LIKE && !TARGET_MOS6502_LIKE) &&
+              if (!c51 && (IN_FARSPACE (SPEC_OCLS (sym->etype)) && !TARGET_HC08_LIKE && !TARGET_MOS6502_LIKE) &&
                   options.stackAuto == 0 && (!(options.model == MODEL_FLAT24)))
                 {
                 }

@@ -2547,6 +2547,10 @@ packRegsForOneuse (iCode * ic, operand * op, eBBlock * ebp)
 
   if (ic->op == SEND && ic->argreg != 1)
     return NULL;
+  /* ruonly binds the temporary to DPTR/B/A, which would clobber the
+     last memory cursor and obscure C51 register returns. */
+  if (ic->op == RETURN && currFunc && FUNC_ISKEIL (currFunc->type) && !usingCarry)
+    return NULL;
 
   /* this routine will mark the symbol as used in one
      instruction use only && if the definition is local
@@ -2564,6 +2568,15 @@ packRegsForOneuse (iCode * ic, operand * op, eBBlock * ebp)
   /* get that definition */
   if (!(dic = hTabItemWithKey (iCodehTab, bitVectFirstBit (OP_DEFS (op)))))
     return NULL;
+
+  if (dic->op == CALL || dic->op == PCALL)
+    {
+      sym_link *ftype = operandType (IC_LEFT (dic));
+      if (IS_FUNCPTR (ftype))
+        ftype = ftype->next;
+      if (FUNC_ISKEIL (ftype))
+        return NULL; /* the result must first be captured from the active bank */
+    }
 
   /* if that only usage is a cast */
   if (dic->op == CAST)

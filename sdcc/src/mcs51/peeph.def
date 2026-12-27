@@ -5102,3 +5102,12 @@ replace{
 } by {
 	;	Peephole 500	removed redundant label %1
 } if labelRefCount(%1 0)
+
+// Once an unused return label has gone, ACC may still hold the low
+// result byte needed by the carry-zero epilogue.
+replace {
+	mov	r%1,a
+	mov	a,r%1
+} by {
+	mov	r%1,a
+} if c51Function

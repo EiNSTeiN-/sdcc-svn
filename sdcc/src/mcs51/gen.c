@@ -2708,6 +2708,18 @@ pushSide (operand * oper, int size, iCode * ic)
 
   aopOp (oper, ic, FALSE);
 
+  if (size == 2 && AOP_TYPE (oper) == AOP_DPTR && isKeilObject (oper))
+    {
+      /* Sample a volatile CODE target in memory order. RET consumes a
+         high byte on top of a low byte on the hardware stack. */
+      MOVB (aopGet (oper, 1, FALSE, FALSE));
+      MOVA (aopGet (oper, 0, FALSE, FALSE));
+      emitpush ("acc");
+      emitpush ("b");
+      freeAsmop (oper, NULL, ic, TRUE);
+      return;
+    }
+
   if (nPushed != _G.r0Pushed + _G.r1Pushed)
     {
       while (offset < size)
@@ -3090,6 +3102,181 @@ unsaveRBank (int bank, iCode * ic, bool popPsw)
     }
 }
 
+/* Parallel moves at a C51 boundary. reg[n] is one plus the source
+   register for Rn, or zero for no move. Rn cannot be moved directly
+   to Rm without hardcoding a PSW bank. Use ACC, including for cycles. */
+static void
+c51MoveRegs (int *reg)
+{
+  int d, s, start;
+  unsigned sources;
+
+  for (d = 0; d < 8; d++)
+    if (reg[d] == d + 1)
+      reg[d] = 0;
+  for (;;)
+    {
+      sources = 0;
+      for (d = 0; d < 8; d++)
+        if (reg[d])
+          sources |= 1u << (reg[d] - 1);
+      if (!sources)
+        return;
+      for (d = 0; d < 8; d++)
+        if (reg[d] && !(sources & (1u << d)))
+          break;
+      if (d < 8)
+        {
+          emitcode ("mov", "a,r%d", reg[d] - 1);
+          emitcode ("mov", "r%d,a", d);
+          reg[d] = 0;
+          continue;
+        }
+
+      /* Every remaining destination is a source, so only cycles remain. */
+      for (d = 0; !reg[d]; d++)
+        ;
+      start = s = d;
+      emitcode ("mov", "a,r%d", s);
+      for (;;)
+        {
+          for (d = 0; reg[d] != s + 1; d++)
+            ;
+          reg[d] = 0;
+          if (d == start)
+            break;
+          emitcode ("xch", "a,r%d", d);
+          s = d;
+        }
+      emitcode ("mov", "r%d,a", d);
+    }
+}
+
+static bool
+c51InRegisters (operand *op)
+{
+  int i;
+  if (!IS_ITEMP (op) || OP_SYMBOL (op)->isspilt || OP_SYMBOL (op)->nRegs != operandSize (op))
+    return FALSE;
+  for (i = 0; i < operandSize (op); i++)
+    if (!OP_SYMBOL (op)->regs[i] || OP_SYMBOL (op)->regs[i]->rIdx > R0_IDX)
+      return FALSE;
+  return TRUE;
+}
+
+static void
+c51MapRegs (int *reg, operand *op, int lsb, bool receive)
+{
+  int i;
+  for (i = 0; i < operandSize (op); i++)
+    {
+      int local = R0_IDX - OP_SYMBOL (op)->regs[i]->rIdx;
+      int abi = C51_REG (lsb, i);
+      reg[receive ? local : abi] = 1 + (receive ? abi : local);
+    }
+}
+
+static int
+c51ResultReg (sym_link *type)
+{
+  return IS_GENPTR (type) && !IS_FUNCPTR (type) ? 1 : 7;
+}
+
+/* Transfer an ordinary return or a single argument into the active bank.
+   Read memory in increasing address order, even for volatile objects. */
+static void
+c51SendOne (operand *op, int lsb)
+{
+  int i, reg[8] = {0};
+  if (c51InRegisters (op))
+    {
+      c51MapRegs (reg, op, lsb, FALSE);
+      c51MoveRegs (reg);
+      return;
+    }
+  for (i = 0; i < AOP_SIZE (op); i++)
+    {
+      int offset = isKeilObject (op) ? AOP_SIZE (op) - 1 - i : i;
+      const char *v = aopGet (op, offset, FALSE, FALSE);
+      if (*v == '@' || *v == 'r')
+        {
+          MOVA (v);
+          v = "a";
+        }
+      emitcode ("mov", "r%d,%s", C51_REG (lsb, offset), v);
+    }
+}
+
+static void
+c51Send (set *sendSet)
+{
+  iCode *sic;
+  int i, n = 0, target[8], reg[8] = {0};
+
+  saveRegisters (setFirstItem (sendSet));
+  for (sic = setFirstItem (sendSet); sic; sic = setNextItem (sendSet))
+    {
+      if (!c51InRegisters (IC_LEFT (sic)))
+        break;
+      c51MapRegs (reg, IC_LEFT (sic), sic->argreg - C51_ARG_BASE, FALSE);
+    }
+  if (!sic)
+    {
+      c51MoveRegs (reg);
+      return;
+    }
+
+  /* Snapshot all sources before overwriting the first argument register. */
+  for (sic = setFirstItem (sendSet); sic; sic = setNextItem (sendSet))
+    {
+      operand *op = IC_LEFT (sic);
+      int count = _G.r0Pushed + _G.r1Pushed;
+      int lsb = sic->argreg - C51_ARG_BASE;
+      int size = operandSize (op);
+      bool saved;
+      aopOp (op, sic, FALSE);
+      saved = count != _G.r0Pushed + _G.r1Pushed;
+      if (!saved && elementsInSet (sendSet) == 1 && AOP_TYPE (op) != AOP_R1)
+        {
+          c51SendOne (op, lsb);
+          freeAsmop (op, NULL, sic, TRUE);
+          return;
+        }
+      for (i = 0; i < size; i++)
+        {
+          int offset = isKeilObject (op) ? size - i - 1 : i;
+          MOVA (aopGet (op, offset, FALSE, FALSE));
+          if (saved && i < 3)
+            emitcode ("mov", "%s,a", fReturn[i]);
+          else if (!saved)
+            emitpush ("acc");
+          target[n++] = C51_REG (lsb, offset);
+        }
+      freeAsmop (op, NULL, sic, TRUE);
+      if (saved)
+        for (i = 0; i < size; i++)
+          emitpush (fReturn[i]);
+    }
+  while (n)
+    {
+      emitpop ("acc");
+      emitcode ("mov", "r%d,a", target[--n]);
+    }
+}
+
+/* Normalize only live C51 results. The ordinary SDCC result assignment
+   code can then handle spills, XDATA and all the existing bit cases. */
+static void
+c51Capture (sym_link *ftype)
+{
+  int i, lsb;
+  if (!FUNC_ISKEIL (ftype) || IS_BIT (ftype->next))
+    return;
+  lsb = c51ResultReg (ftype->next);
+  for (i = 0; i < getSize (ftype->next); i++)
+    emitcode ("mov", "%s,r%d", fReturn[i], C51_REG (lsb, i));
+}
+
 /*-----------------------------------------------------------------*/
 /* genSend - gen code for SEND                                     */
 /*-----------------------------------------------------------------*/
@@ -3098,6 +3285,12 @@ genSend (set * sendSet)
 {
   iCode *sic;
   int bit_count = 0;
+
+  if (((iCode *)setFirstItem (sendSet))->argreg >= C51_ARG_BASE)
+    {
+      c51Send (sendSet);
+      return;
+    }
 
   /* first we do all bit parameters */
   for (sic = setFirstItem (sendSet); sic; sic = setNextItem (sendSet))
@@ -3267,7 +3460,7 @@ genCall (iCode * ic)
   /* if we are calling a not _naked function that is not using
      the same register bank then we need to save the
      destination registers on the stack */
-  if (currFunc && dtype && !IFFUNC_ISNAKED (dtype) &&
+  if (currFunc && dtype && !FUNC_ISKEIL (dtype) && !IFFUNC_ISNAKED (dtype) &&
       (FUNC_REGBANK (currFunc->type) != FUNC_REGBANK (dtype)) && !IFFUNC_ISISR (dtype))
     {
       swapBanks = TRUE;
@@ -3312,11 +3505,11 @@ genCall (iCode * ic)
     {
       if (IS_LITERAL (etype))
         {
-          emitcode ("lcall", "0x%04X", ulFromVal (OP_VALUE (IC_LEFT (ic))));
+          emitcode (FUNC_ACALL (dtype) ? "acall" : "lcall", "0x%04X", ulFromVal (OP_VALUE (IC_LEFT (ic))));
         }
       else
         {
-          emitcode ("lcall", "%s", (OP_SYMBOL (IC_LEFT (ic))->rname[0] ?
+          emitcode (FUNC_ACALL (dtype) ? "acall" : "lcall", "%s", (OP_SYMBOL (IC_LEFT (ic))->rname[0] ?
                                     OP_SYMBOL (IC_LEFT (ic))->rname : OP_SYMBOL (IC_LEFT (ic))->name));
         }
     }
@@ -3333,6 +3526,7 @@ genCall (iCode * ic)
         OP_SYMBOL (IC_RESULT (ic))->accuse ||
         OP_SYMBOL (IC_RESULT (ic))->spildir || IS_BIT (etype))) || IS_TRUE_SYMOP (IC_RESULT (ic)))
     {
+      c51Capture (dtype);
       _G.accInUse++;
       aopOp (IC_RESULT (ic), ic, FALSE);
       _G.accInUse--;
@@ -3437,7 +3631,7 @@ genPcall (iCode * ic)
   /* if we are calling a not _naked function that is not using
      the same register bank then we need to save the
      destination registers on the stack */
-  if (currFunc && dtype && !IFFUNC_ISNAKED (dtype) &&
+  if (currFunc && dtype && !FUNC_ISKEIL (dtype) && !IFFUNC_ISNAKED (dtype) &&
       (FUNC_REGBANK (currFunc->type) != FUNC_REGBANK (dtype)) && !IFFUNC_ISISR (dtype))
     {
       swapBanks = TRUE;
@@ -3558,7 +3752,14 @@ genPcall (iCode * ic)
           /* now get the called address into dptr */
           aopOp (IC_LEFT (ic), ic, FALSE);
 
-          if (AOP_TYPE (IC_LEFT (ic)) == AOP_DPTR)
+          if (AOP_TYPE (IC_LEFT (ic)) == AOP_DPTR && isKeilObject (IC_LEFT (ic)))
+            {
+              MOVB (aopGet (IC_LEFT (ic), 1, FALSE, FALSE));
+              MOVA (aopGet (IC_LEFT (ic), 0, FALSE, FALSE));
+              emitcode ("mov", "dpl,a");
+              emitcode ("mov", "dph,b");
+            }
+          else if (AOP_TYPE (IC_LEFT (ic)) == AOP_DPTR)
             {
               emitcode ("mov", "r0,%s", aopGet (IC_LEFT (ic), 0, FALSE, FALSE));
               emitcode ("mov", "dph,%s", aopGet (IC_LEFT (ic), 1, FALSE, FALSE));
@@ -3591,6 +3792,7 @@ genPcall (iCode * ic)
        !IS_BIT (OP_SYM_ETYPE (IC_RESULT (ic))) &&
        (OP_SYMBOL (IC_RESULT (ic))->nRegs || OP_SYMBOL (IC_RESULT (ic))->accuse || OP_SYMBOL (IC_RESULT (ic))->spildir)) || IS_TRUE_SYMOP (IC_RESULT (ic)))
     {
+      c51Capture (dtype);
       _G.accInUse++;
       aopOp (IC_RESULT (ic), ic, FALSE);
       _G.accInUse--;
@@ -4406,6 +4608,19 @@ genEndFunction (iCode * ic)
         }
       else
         {
+          if (FUNC_CARRY_ZERO (ftype))
+            {
+              /* Subtract one without changing the returned registers.
+                 Carry is the borrow out of the most significant byte. */
+              int byte;
+              for (byte = 0; byte < getSize (ftype->next); byte++)
+                {
+                  emitcode ("mov", "a,r%d", 7 - byte);
+                  if (!byte)
+                    SETC;
+                  emitcode ("subb", "a,#0x00");
+                }
+            }
           emitcode ("ret", "");
         }
     }
@@ -4509,7 +4724,7 @@ genEndFunction (iCode * ic)
 /* genRet - generate code for return statement                     */
 /*-----------------------------------------------------------------*/
 static void
-genRet (iCode * ic)
+genRet (iCode * ic, operand *value)
 {
   int size, offset = 0, pushed = 0;
   bool pushedA = FALSE;
@@ -4518,38 +4733,40 @@ genRet (iCode * ic)
 
   /* if we have no return value then
      just generate the "ret" */
-  if (!IC_LEFT (ic))
+  if (!value)
     goto jumpret;
 
   /* we have something to return then
      move the return value into place */
-  aopOp (IC_LEFT (ic), ic, FALSE);
-  size = AOP_SIZE (IC_LEFT (ic));
+  aopOp (value, ic, FALSE);
+  size = AOP_SIZE (value);
 
   if (IS_BIT (_G.currentFunc->etype))
     {
-      if (!IS_OP_RUONLY (IC_LEFT (ic)))
-        toCarry (IC_LEFT (ic));
+      if (!IS_OP_RUONLY (value))
+        toCarry (value);
     }
+  else if (FUNC_ISKEIL (_G.currentFunc->type))
+    c51SendOne (value, c51ResultReg (_G.currentFunc->type->next));
   else
     {
       while (size--)
         {
-          if (AOP_TYPE (IC_LEFT (ic)) == AOP_DPTR)
+          if (AOP_TYPE (value) == AOP_DPTR)
             {
               /* #NOCHANGE */
-              emitpush (aopGet (IC_LEFT (ic), offset++, FALSE, TRUE));
+              emitpush (aopGet (value, offset++, FALSE, TRUE));
               pushed++;
             }
           else
             {
-              const char *l = aopGet (IC_LEFT (ic), offset, FALSE, FALSE);
+              const char *l = aopGet (value, offset, FALSE, FALSE);
               if (!EQ (fReturn[offset], l))
-                if (fReturn[offset][0] == 'r' && (AOP_TYPE (IC_LEFT (ic)) == AOP_REG || AOP_TYPE (IC_LEFT (ic)) == AOP_R0 || AOP_TYPE (IC_LEFT (ic)) == AOP_R1)) 
+                if (fReturn[offset][0] == 'r' && (AOP_TYPE (value) == AOP_REG || AOP_TYPE (value) == AOP_R0 || AOP_TYPE (value) == AOP_R1))
                   emitcode ("mov", "a%s,%s", fReturn[offset], l); // use register's direct address instead of name
                 else
                   emitcode ("mov", "%s,%s", fReturn[offset], l);
-              if (size && !strcmp(fReturn[offset], "a") && aopGetUsesAcc (IC_LEFT (ic), offset+1))
+              if (size && !strcmp(fReturn[offset], "a") && aopGetUsesAcc (value, offset+1))
                 {
                   emitpush ("acc");
                   pushedA = TRUE;
@@ -4571,7 +4788,7 @@ genRet (iCode * ic)
             emitpop ("acc");
         }
     }
-  freeAsmop (IC_LEFT (ic), NULL, ic, TRUE);
+  freeAsmop (value, NULL, ic, TRUE);
 
 jumpret:
   /* generate a jump to the return label
@@ -11873,6 +12090,54 @@ genDjnz (iCode * ic, iCode * ifx)
   return 1;
 }
 
+/* Incoming registers can be permuted by the allocator. Resolve all
+   parameter moves together so no earlier receive damages a later one. */
+static void
+c51Receive (iCode *first)
+{
+  int i, reg[8] = {0};
+  iCode *ic, *last = first;
+  bool allRegs = TRUE;
+
+  for (ic = first; ic && ic->op == RECEIVE; ic = ic->next)
+    {
+      last = ic;
+      if (!c51InRegisters (IC_RESULT (ic)))
+        allRegs = FALSE;
+      else
+        c51MapRegs (reg, IC_RESULT (ic), ic->argreg - C51_ARG_BASE, TRUE);
+      ic->generated = 1;
+    }
+  if (allRegs)
+    {
+      c51MoveRegs (reg);
+      return;
+    }
+
+  for (ic = last; ; ic = ic->prev)
+    {
+      int lsb = ic->argreg - C51_ARG_BASE;
+      for (i = operandSize (IC_RESULT (ic)) - 1; i >= 0; i--)
+        {
+          emitcode ("mov", "a,r%d", C51_REG (lsb, i));
+          emitpush ("acc");
+        }
+      if (ic == first)
+        break;
+    }
+  for (ic = first; ic != last->next; ic = ic->next)
+    {
+      operand *op = IC_RESULT (ic);
+      aopOp (op, ic, FALSE);
+      for (i = 0; i < AOP_SIZE (op); i++)
+        {
+          emitpop ("acc");
+          aopPut (op, "a", i);
+        }
+      freeAsmop (op, NULL, ic, TRUE);
+    }
+}
+
 /*-----------------------------------------------------------------*/
 /* genReceive - generate code for a receive iCode                  */
 /*-----------------------------------------------------------------*/
@@ -11883,6 +12148,12 @@ genReceive (iCode * ic)
   int offset = 0;
 
   D (emitcode (";", "genReceive"));
+
+  if (ic->argreg >= C51_ARG_BASE)
+    {
+      c51Receive (ic);
+      return;
+    }
 
   if (ic->argreg == 1)
     {
@@ -12100,6 +12371,69 @@ genEndCritical (iCode * ic)
     }
 }
 
+static bool
+c51Register (const char *s)
+{
+  return s[0] == 'r' && s[1] >= '0' && s[1] <= '7' && !s[2];
+}
+
+/* Both the instruction selector and the peephole rules use arN for a
+   direct address in the function's statically selected bank. C51 functions
+   must follow the caller's PSW. Lower the remaining direct forms after
+   optimization. XCH lets us preserve a live ACC without changing carry. */
+static void
+c51ActiveBank (lineNode *line)
+{
+  for (; line; line = line->next)
+    {
+      char inst[8], lhs[256], rhs[256] = {0};
+      const char *l, *r;
+      struct dbuf_s buf;
+      int operands;
+
+      if (line->isInline || line->isComment || line->isDebug || line->isLabel ||
+          !strstr (line->line, "ar"))
+        continue;
+      operands = sscanf (line->line, "%7s %255[^, \t],%255[^\n]", inst, lhs, rhs) - 1;
+      if (operands < 1 || lhs[0] == '=')
+        continue;
+      l = *lhs == 'a' && c51Register (lhs + 1) ? lhs + 1 : lhs;
+      r = *rhs == 'a' && c51Register (rhs + 1) ? rhs + 1 : rhs;
+      if (l == lhs && r == rhs)
+        {
+          if (EQ (inst, "cjne") && !strncmp (rhs, "ar", 2) && rhs[3] == ',')
+            werror (E_C51_INTERFACE, "CJNE with a bank-relative direct operand");
+          continue;
+        }
+      dbuf_init (&buf, 64);
+      if (EQ (inst, "push") || EQ (inst, "pop"))
+        dbuf_printf (&buf, "xch\ta,%s\n\t%s\tacc\n\txch\ta,%s", l, inst, l);
+      else if (EQ (inst, "mov") && c51Register (l) && (c51Register (r) || *r == '@'))
+        {
+          if (EQ (l, r))
+            dbuf_append_str (&buf, "nop");
+          else if (*r == '@' && EQ (l, r + 1))
+            dbuf_printf (&buf, "push\tacc\n\tmov\ta,%s\n\tmov\t%s,a\n\tpop\tacc", r, l);
+          else
+            dbuf_printf (&buf, "xch\ta,%s\n\tmov\ta,%s\n\txch\ta,%s", l, r, l);
+        }
+      else if (EQ (inst, "mov") && *l == '@' && c51Register (r))
+        {
+          if (EQ (l + 1, r))
+            dbuf_printf (&buf, "push\tacc\n\tmov\ta,%s\n\tmov\t%s,a\n\tpop\tacc", r, l);
+          else
+            dbuf_printf (&buf, "xch\ta,%s\n\tmov\t%s,a\n\txch\ta,%s", r, l, r);
+        }
+      else if (c51Register (l) && (EQ (inst, "anl") || EQ (inst, "orl") || EQ (inst, "xrl")))
+        dbuf_printf (&buf, "xch\ta,%s\n\t%s\ta,%s\n\txch\ta,%s", l, inst, EQ (r, "a") ? l : r, l);
+      else
+        dbuf_printf (&buf, "%s\t%s%s%s", inst, l, operands == 2 ? "," : "", r);
+      Safe_free (line->line);
+      line->line = Safe_strdup (dbuf_c_str (&buf));
+      dbuf_destroy (&buf);
+    }
+}
+
 /*-----------------------------------------------------------------*/
 /* gen51Code - generate code for 8051 based controllers            */
 /*-----------------------------------------------------------------*/
@@ -12187,6 +12521,19 @@ gen51Code (iCode * lic)
       if (resultRemat (ic) || ic->generated)
         continue;
 
+      /* A final load can target the C51 result directly. No other value
+         is live across the return, and a volatile read still happens once. */
+      if (currFunc && FUNC_ISKEIL (currFunc->type) && ic->op == '=' && !POINTER_SET (ic) &&
+          IS_TRUE_SYMOP (IC_RIGHT (ic)) && isOperandInFarSpace (IC_RIGHT (ic)) &&
+          IS_ITEMP (IC_RESULT (ic)) && ic->next && ic->next->op == RETURN &&
+          IC_LEFT (ic->next) && isOperandEqual (IC_RESULT (ic), IC_LEFT (ic->next)) &&
+          !IS_BIT (currFunc->etype) && operandSize (IC_RIGHT (ic)) == getSize (currFunc->type->next))
+        {
+          genRet (ic->next, IC_RIGHT (ic));
+          ic->next->generated = 1;
+          continue;
+        }
+
       /* depending on the operation */
       switch (ic->op)
         {
@@ -12244,7 +12591,7 @@ gen51Code (iCode * lic)
           break;
 
         case RETURN:
-          genRet (ic);
+          genRet (ic, IC_LEFT (ic));
           break;
 
         case LABEL:
@@ -12411,6 +12758,8 @@ gen51Code (iCode * lic)
      peep hole optimizer */
   if (!options.nopeep)
     peepHole (&genLine.lineHead);
+  if (currFunc && FUNC_ISKEIL (currFunc->type))
+    c51ActiveBank (genLine.lineHead);
 
   /* now do the actual printing */
   printLine (genLine.lineHead, codeOutBuf);

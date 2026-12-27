@@ -1,0 +1,61 @@
+#include "registers.h"
+
+volatile __xdata __at(0x4671) uint8_t status;
+volatile __xdata __at(0x4672) uint8_t armed;
+volatile __xdata __at(0x4684) uint16_t remaining;
+
+uint16_t read_remaining(void) __keil __carry_zero
+{
+    return remaining;
+}
+
+uint8_t product(void) __keil
+{
+    uint8_t n = status;
+    return (uint8_t)(n * (uint16_t)255);
+}
+
+uint16_t count(const volatile frame *p) __keil
+{
+    return p->count;
+}
+
+void update(uint16_t n, volatile frame *p) __keil
+{
+    p->count = n;
+}
+
+uint8_t merge(uint8_t a, uint8_t b) __keil
+{
+    return (a & 0xf8) | b;
+}
+
+uint8_t combine(uint8_t a, uint8_t b, uint8_t c) __keil
+{
+    return a + b + c;
+}
+
+uint32_t wide(uint32_t n) __keil
+{
+    return n + 0x0a0b0c0dUL;
+}
+
+byte_ptr next_byte(byte_ptr p) __keil
+{
+    return p + 4;
+}
+
+uint8_t read_at(byte_ptr p) __keil
+{
+    return *p;
+}
+
+uint16_t read_known(const volatile __xdata uint16_t *p) __keil
+{
+    return *p;
+}
+
+void arm(void) __acall
+{
+    armed = 0x57;
+}

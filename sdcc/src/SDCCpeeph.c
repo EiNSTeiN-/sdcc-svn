@@ -155,6 +155,11 @@ FBYNAME (useAcallAjmp)
   return (options.acall_ajmp && (strcmp(port->target,"mcs51") == 0));
 }
 
+FBYNAME (c51Function)
+{
+  return currFunc && FUNC_ISKEIL (currFunc->type);
+}
+
 /*-----------------------------------------------------------------*/
 /* labelInRange - will check to see if label is within range       */
 /*-----------------------------------------------------------------*/
@@ -2386,6 +2391,9 @@ ftab[] =                                            // sorted on the number of t
   },
   {
     "useAcallAjmp", useAcallAjmp                    // 2
+  },
+  {
+    "c51Function", c51Function
   },
   {
     "xramMovcOption", xramMovcOption                // 2

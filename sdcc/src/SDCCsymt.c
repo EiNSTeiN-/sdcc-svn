@@ -836,6 +836,9 @@ mergeSpec (sym_link * dest, sym_link * src, const char *name)
   FUNC_REGBANK (dest) |= FUNC_REGBANK (src);
   FUNC_ISINLINE (dest) |= FUNC_ISINLINE (src);
   FUNC_ISNORETURN (dest) |= FUNC_ISNORETURN (src);
+  FUNC_ISKEIL (dest) |= FUNC_ISKEIL (src);
+  FUNC_ACALL (dest) |= FUNC_ACALL (src);
+  FUNC_CARRY_ZERO (dest) |= FUNC_CARRY_ZERO (src);
   if (FUNC_ISRAISONANCE (dest) && (FUNC_ISIAR (src) || FUNC_ISCOSMIC (src) || FUNC_SDCCCALL (src) >= 0 || FUNC_ISZ88DK_CALLEE (src)) ||
     FUNC_ISIAR (dest) && (FUNC_ISRAISONANCE (src) || FUNC_ISCOSMIC (src) || FUNC_SDCCCALL (src) >= 0 || FUNC_ISZ88DK_CALLEE (src)) ||
     FUNC_ISCOSMIC (dest) && (FUNC_ISRAISONANCE (src) || FUNC_ISIAR (src) || FUNC_SDCCCALL (src) >= 0 || FUNC_ISZ88DK_CALLEE (src)) ||
@@ -2612,7 +2615,8 @@ compareFuncType (sym_link * dest, sym_link * src)
     IFFUNC_ISZ88DK_CALLEE (dest) != IFFUNC_ISZ88DK_CALLEE (src))
     return 0;
 
-  if (IFFUNC_ISRAISONANCE (dest) != IFFUNC_ISRAISONANCE (src) ||
+  if (FUNC_ISKEIL (dest) != FUNC_ISKEIL (src) || FUNC_CARRY_ZERO (dest) != FUNC_CARRY_ZERO (src) ||
+    IFFUNC_ISRAISONANCE (dest) != IFFUNC_ISRAISONANCE (src) ||
     IFFUNC_ISCOSMIC (dest) != IFFUNC_ISCOSMIC (src) ||
     IFFUNC_ISIAR (dest) != IFFUNC_ISIAR (src))
     return 0;
@@ -2877,6 +2881,8 @@ compareTypeExact (sym_link * dest, sym_link * src, long level)
                     return 0;
 
                   if (IFFUNC_ISZ88DK_FASTCALL (dest) != IFFUNC_ISZ88DK_FASTCALL (src))
+                    return 0;
+                  if (FUNC_ISKEIL (dest) != FUNC_ISKEIL (src) || FUNC_CARRY_ZERO (dest) != FUNC_CARRY_ZERO (src))
                     return 0;
                   if (IFFUNC_ISRAISONANCE (dest) != IFFUNC_ISRAISONANCE (src))
                     return 0;
@@ -3449,6 +3455,26 @@ processFuncArgs (symbol *func, sym_link *funcType)
   if (FUNC_SDCCCALL (funcType) < 0)
     FUNC_SDCCCALL (funcType) = options.sdcccall;
 
+  if (FUNC_ACALL (funcType) && IFFUNC_ISBANKEDCALL (funcType))
+    werror (E_C51_INTERFACE, "__acall requires a nonbanked direct target");
+  /* addDecl can visit the function before its return specifier is merged. */
+  if (FUNC_CARRY_ZERO (funcType) && funcType->next && (!IS_SPEC (funcType->next) || SPEC_NOUN (funcType->next)) &&
+      (!FUNC_ISKEIL (funcType) || !IS_INTEGRAL (funcType->next) ||
+       IS_BIT (funcType->next) || getSize (funcType->next) > 4 || FUNC_ISNAKED (funcType)))
+    werror (E_C51_INTERFACE, "__carry_zero requires an integer __keil result in R4 through R7");
+  if (FUNC_ISKEIL (funcType))
+    {
+      sym_link *result = funcType->next;
+      if (IFFUNC_HASVARARGS (funcType) || IFFUNC_ISISR (funcType) ||
+          IFFUNC_ISBANKEDCALL (funcType) || FUNC_REGBANK (funcType) ||
+          FUNC_CALLEESAVES (funcType) || options.useXstack || options.parms_in_bank1)
+        werror (E_C51_INTERFACE, "__keil requires fixed register arguments, caller saves and the active register bank");
+      if (result && (IS_AGGREGATE (result) || getSize (result) > 4))
+        werror (E_C51_INTERFACE, "__keil supports only scalar or pointer returns up to four bytes");
+      if (result && IS_GENPTR (result) && !IS_FUNCPTR (result) && !options.keil_gptr)
+        werror (E_C51_INTERFACE, "generic __keil results require --keil-generic-pointers or --keil-data");
+    }
+
   /* loop thru all the arguments   */
   val = FUNC_ARGS (funcType);
 
@@ -3684,6 +3710,12 @@ dbuf_printTypeChain (sym_link * start, struct dbuf_s *dbuf)
                 dbuf_append_str (dbuf, " __iar");
               if (IFFUNC_ISCOSMIC (type))
                 dbuf_append_str (dbuf, " __cosmic");
+              if (FUNC_ISKEIL (type))
+                dbuf_append_str (dbuf, " __keil");
+              if (FUNC_ACALL (type))
+                dbuf_append_str (dbuf, " __acall");
+              if (FUNC_CARRY_ZERO (type))
+                dbuf_append_str (dbuf, " __carry_zero");
               if (IFFUNC_ISZ88DK_CALLEE (type))
                 dbuf_append_str (dbuf, " __z88dk_callee");
               if (IFFUNC_ISZ88DK_FASTCALL (type))

@@ -202,6 +202,9 @@ static void checkCurrFile (const char *s);
 "__iar"                 { count (); TKEYWORD (IAR); }
 "__cosmic"              { count (); TKEYWORD (COSMIC); }
 "__sdcccall"            { count (); return SDCCCALL; }
+"__keil"                { count (); TKEYWORD (KEIL); }
+"__acall"               { count (); TKEYWORD (ACALL); }
+"__carry_zero"          { count (); TKEYWORD (CARRY_ZERO); }
 "__preserves_regs"      { count (); return PRESERVES_REGS; }
 "__z88dk_fastcall"      { count (); TKEYWORD (Z88DK_FASTCALL); }
 "__z88dk_callee"        { count (); TKEYWORD (Z88DK_CALLEE); }

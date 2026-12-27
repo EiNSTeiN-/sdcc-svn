@@ -278,6 +278,9 @@ typedef struct sym_link
     unsigned raisonance:1;          /* Raisonance calling convention for STM8 */
     unsigned iar:1;                 /* IAR calling convention               */
     unsigned cosmic:1;              /* Cosmic calling convention            */
+    unsigned keil:1;                /* MCS-51 C51 register convention       */
+    unsigned acall:1;               /* MCS-51 page-local direct call        */
+    unsigned carry_zero:1;          /* zero flag alongside a C51 result     */
     unsigned z88dk_fastcall:1;      /* For the z80-related ports: Function has a single paramter of at most 32 bits that is passed in dehl */
     unsigned z88dk_callee:1;        /* Stack pointer adjustment for parameters passed on the stack is done by the callee */
     unsigned z88dk_shortcall:1;     /* Short call available via rst (see values later) (Z80 only) */
@@ -435,6 +438,9 @@ extern sym_link *validateLink (sym_link * l,
 #define IFFUNC_ISISR(x) (IS_FUNC(x) && FUNC_ISISR(x))
 #define FUNC_INTNO(x) (x->funcAttrs.intno)
 #define FUNC_SDCCCALL(x) (x->funcAttrs.sdcccall)
+#define FUNC_ISKEIL(x) (x->funcAttrs.keil)
+#define FUNC_ACALL(x) (x->funcAttrs.acall)
+#define FUNC_CARRY_ZERO(x) (x->funcAttrs.carry_zero)
 #define FUNC_REGBANK(x) (x->funcAttrs.regbank)
 #define FUNC_HASSTACKPARM(x) (x->funcAttrs.hasStackParms)
 #define FUNC_ISINLINE(x) (x->funcAttrs.inlinereq)

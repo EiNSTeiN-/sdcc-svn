@@ -61,9 +61,11 @@ static OPTION _mcs51_options[] =
 /* list of key words used by msc51 */
 static char *_mcs51_keywords[] =
 {
+  "acall",
   "at",
   "banked",
   "bit",
+  "carry_zero",
   "code",
   "critical",
   "data",
@@ -71,6 +73,7 @@ static char *_mcs51_keywords[] =
   "generic",
   "idata",
   "interrupt",
+  "keil",
   "naked",
   "near",
   "nonbanked",
@@ -93,6 +96,7 @@ void mcs51_assignRegisters (ebbIndex *);
 static int regParmFlg = 0;      /* determine if we can register a parameter     */
 static int regBitParmFlg = 0;   /* determine if we can register a bit parameter */
 static struct sym_link *regParmFuncType;
+static unsigned c51ParmMask;
 
 static void
 _mcs51_init (void)
@@ -106,11 +110,37 @@ _mcs51_reset_regparm (struct sym_link *funcType)
   regParmFlg = 0;
   regBitParmFlg = 0;
   regParmFuncType = funcType;
+  c51ParmMask = 0;
 }
 
 static int
 _mcs51_regparm (sym_link * l, bool reentrant)
 {
+  if (FUNC_ISKEIL (regParmFuncType))
+    {
+      const bool generic = IS_GENPTR (l) && !IS_FUNCPTR (l);
+      const int size = getSize (l);
+      const int lsb = generic ? 1 : 7 - 2 * regParmFlg;
+      unsigned mask = 0;
+      int i;
+
+      if (generic && !options.keil_gptr)
+        werror (E_C51_INTERFACE, "generic __keil arguments require --keil-generic-pointers or --keil-data");
+      if (regParmFlg >= 3 || (size == 4 && regParmFlg) || size > 4 || !size ||
+          (size == 3 && !generic) || IS_BIT (l))
+        {
+          werror (E_C51_INTERFACE, "__keil argument requires a memory parameter or an unsupported type");
+          return 0;
+        }
+      for (i = 0; i < size; i++)
+        mask |= 1u << C51_REG (lsb, i);
+      if (c51ParmMask & mask)
+        werror (E_C51_INTERFACE, "overlapping __keil argument registers require a memory parameter");
+      c51ParmMask |= mask;
+      regParmFlg++;
+      return C51_ARG_BASE + lsb;
+    }
+
   if (IFFUNC_HASVARARGS (regParmFuncType))
     return 0;
 
@@ -712,6 +742,11 @@ asmLineNodeFromLineNode (lineNode *ln)
   *op = '\0';
 
   aln->size = instructionSize(inst, op1, op2);
+  /* Allow for active-bank expansion after peephole optimization when
+     deciding whether a relative branch can reach its destination. */
+  if (currFunc && FUNC_ISKEIL (currFunc->type) &&
+      (!strncmp (op1, "ar", 2) || !strncmp (op2, "ar", 2)))
+    aln->size = 7;
 
   aln->regsRead = newBitVect (END_IDX);
   aln->regsWritten = newBitVect (END_IDX);

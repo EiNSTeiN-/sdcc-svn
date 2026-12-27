@@ -110,6 +110,7 @@ bool uselessDecl = TRUE;
 %token DUMMY_READ_VOLATILE ENDCRITICAL SWAP INLINE NORETURN RESTRICT SMALLC RAISONANCE IAR COSMIC SDCCCALL PRESERVES_REGS Z88DK_FASTCALL Z88DK_CALLEE ALIGNAS Z88DK_SHORTCALL Z88DK_PARAMS_OFFSET
 %token GENERIC GENERIC_ASSOC_LIST GENERIC_ASSOCIATION
 %token ASM
+%token KEIL ACALL CARRY_ZERO
 
 %type <yyint> Interrupt_storage
 %type <attr> attribute_specifier_sequence attribute_specifier_sequence_opt attribute_specifier attribute_list attribute
@@ -2194,6 +2195,15 @@ function_attributes
                      }
    |  COSMIC         {  $$ = newLink (SPECIFIER);
                         FUNC_ISCOSMIC($$) = 1;
+                     }
+   |  KEIL           {  $$ = newLink (SPECIFIER);
+                        FUNC_ISKEIL($$) = 1;
+                     }
+   |  ACALL          {  $$ = newLink (SPECIFIER);
+                        FUNC_ACALL($$) = 1;
+                     }
+   |  CARRY_ZERO     {  $$ = newLink (SPECIFIER);
+                        FUNC_CARRY_ZERO($$) = 1;
                      }
    |  SDCCCALL '('constant_expr ')'
                      {  $$ = newLink (SPECIFIER);
