@@ -89,6 +89,7 @@ offset_addr:
 	ret
 
 ; Read or write a byte with a displacement. Preserve the triple.
+__keil_read_at::
 __keil_gptrgetoff::
 	lcall	offset_addr
 	ljmp	__gptrget
@@ -156,6 +157,7 @@ __keil_gptrgetword::
 	ret
 
 ; Write A:B at R3:R2:R1. The selector stays in R3 across both stores.
+__keil_write_word::
 __keil_gptrputword::
 	mov	dpl,r1
 	mov	dph,r2

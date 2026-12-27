@@ -29,6 +29,7 @@
    disjoint C51 range the low bits identify the least significant register.
    Only a generic pointer starts at R1 and grows towards R3. */
 #define C51_ARG_BASE 32
+#define C51_NAMED_BASE 64
 #define C51_REG(lsb, byte) ((lsb) == 1 ? 1 + (byte) : (lsb) - (byte))
 
 enum
@@ -84,6 +85,9 @@ typedef struct asmop
 }
 asmop;
 
+extern const char *const c51RegName[C51_NREGS];
+int c51InputReg (int group, int offset);
+void c51SaveInputs (void);
 void c51FunctionEntry (symbol *, struct dbuf_s *);
 void c51HomeParameters (symbol *);
 void c51Interfaces (FILE *);

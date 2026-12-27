@@ -33,9 +33,9 @@ Checked items have executable tests in this branch. Unchecked items remain open.
 
   **Verified** with [byte-range moves](sdcc/support/keil/moves.c) in both data modes. The simulator observes three reads followed by three writes for identical, disjoint and partially overlapping slots, including shifts of one and two bytes in both directions. It checks the snapshot, guards, destination, registers and flags in optimized builds and with the optimizer passes listed in `check.py` disabled.
 
-- [ ] **4. Extend Keil runtime and register conventions.** Describe additional helper interfaces, including inputs, results, clobbered registers, flags and observable memory accesses. Teach the compiler to select a matching library routine or fixed CODE entry from a typed C expression.
+- [x] **4. [Extend Keil runtime and register conventions](#named-register-groups).** Describe additional helper interfaces, including inputs, results, clobbered registers, flags and observable memory accesses. Teach the compiler to select a matching library routine or fixed CODE entry from a typed C expression.
 
-  **Done when** a new helper with a result outside the [standard register assignments](#register-interfaces), such as a byte in ACC, can be called through a C declaration without an assembly wrapper. Test each added interface in all four register banks, including a caller with live values across the call. Check the documented effects and preservation of inactive banks.
+  **Verified** with [separate definitions](sdcc/support/keil/named.c), [callers](sdcc/support/keil/adapters.c), a callback, a bank gate and an independent fixed entry that overwrites all eight active registers. The tests cover ACC and B:A results, both long result groups, the two pointer triples, live values across calls, register reads inside a conditional and the inactive banks.
 
 - [ ] **5. Allocate memory overlays for locals and parameters.** Use the call graph to share DATA, IDATA or XDATA storage between functions whose lifetimes cannot overlap. Reserve fixed objects and account for interrupts, indirect calls, recursion and reentrancy. Keep storage separate wherever safe reuse cannot be established.
 
@@ -258,6 +258,82 @@ uint16_t nohome(uint16_t, uint8_t *, uint16_t, callback)
 * `__keil_nohome` leaves the reserved prefix untouched. The callee receives the first word and pointer as ordinary register values. The caller writes only the length at offset 5 and callback at offset 7.
 
 The assembler keeps versioned `;!C51` records after the XH3 symbol table. The linker reserves the block and compares the address, space, register prefix and argument layout across C modules. A missing or conflicting declaration fails the link. A stock linker reports an undefined `__sdcc_c51_v1`. Assembly imports need separate checks. These records describe the binary interface and do not replace C type checking.
+
+### Named register groups
+
+Use `__keil_regs(result, first, second, third)` when a helper has its own register convention. Omit groups for arguments that are absent. The layout applies to declarations, definitions and function pointer types. For example, the same C call can reach a library routine or a bound CODE entry.
+
+```c
+#include <mcs51/keil.h>
+typedef const volatile uint8_t *reader_ptr;
+extern uint8_t fixed(reader_ptr, uint16_t)
+    __keil __keil_regs(ACC, R321, DPTR) __keil_entry(0x2350);
+
+uint8_t field(reader_ptr p) __keil { return _keil_read_at(p, 5); }
+uint8_t bound(reader_ptr p) __keil { return fixed(p, 5); }
+uint16_t word(reader_ptr p) __keil { return _keil_read_word(p); }
+void write(volatile uint8_t *p, uint16_t n) __keil { _keil_write_word(p, n); }
+```
+
+The compiler can forward `p` in the active R3:R2:R1 triple. The optimized large-model bodies with `--keil-data --opt-code-size` use the following transfers. For `bound` the call is to 2350h. Its caller must supply matching code at that address.
+
+```asm
+_field:
+    mov  dptr,#0x0005
+    lcall __keil_read_at
+    mov  r7,a
+    ret
+
+_word:
+    lcall __keil_read_word
+    mov  r7,a
+    mov  r6,b
+    ret
+
+_write:
+    mov  a,r4
+    mov  b,r5
+    ljmp __keil_write_word
+```
+
+| Width | Groups in most-significant-byte-first order |
+| --- | --- |
+| Result only | `VOID` for `void` and `CY` for `__bit` |
+| One | `R0` through `R7`, `ACC` (also `A`), `B`, `DPL`, `DPH` |
+| Two | `AB`, `BA`, `BR7`, `DPTR` (DPH:DPL), `R01`, `R23`, `R45`, `R67` |
+| Three | `R321` or `R540` for a generic pointer, selector first |
+| Four | `R0123` or `R4567` |
+
+Inputs occupy up to eight bytes across at most three disjoint groups. Results can reuse inputs. The compiler diagnoses width and register conflicts and the linker compares named layouts across C modules. Use `__keil_regs` with `__keil`. It can accompany `__keil_entry` or `__keil_bank`. It cannot accompany `__keil_params`, `__carry_zero`, naked functions or inline definitions. As for other calls, the compiler treats active registers and working SFRs as caller-save. A bank gate saves an ACC input in a free active register while selecting the bank.
+
+A `register volatile` byte parameter bound to R2 through R7 designates the active register itself. The allocator keeps it out of local register allocation. The following function reads R5 only after the offset helper returns and only if the flag is set.
+
+```c
+uint8_t selected(reader_ptr p, register volatile uint8_t value)
+    __keil __keil_regs(R7, R321, R5)
+{
+    if (_keil_read_at(p, 2) & 1)
+        return value;
+    return 0;
+}
+```
+
+This special form has no address. Each use observes the register at that point, including changes made by intervening calls. Use an ordinary parameter to retain the entry value. The [conditional test](sdcc/support/keil/adapters.c) also writes through an alias of the saved pointer and reloads all three bytes before copying.
+
+### Typed runtime calls
+
+The [header](sdcc/device/include/mcs51/keil.h) and [runtime](sdcc/device/lib/mcs51/keil_named.asm) work with either C51 layout. These explicit calls do not require `--keil-helpers`. The following are effects at the library return, before a C caller moves the result. Registers omitted from the effects are preserved. Parity follows ACC. Only the two additions change the arithmetic flags. The word and long transfers always use high-first byte order.
+
+| Call | Input groups | Return and observable effects |
+| --- | --- | --- |
+| `_keil_read_at(p, offset)` | R321, DPTR | Reads a byte at `p + offset` into ACC. B holds the selector, DPTR the effective address. Flags follow the high-byte addition |
+| `_keil_read_word(p)` | R321 | Reads two bytes in order into B:A. DPTR points to the second byte. The older internal `__keil_gptrgetword` still returns A:B |
+| `_keil_write_word(p, value)` | R321, AB | Writes high then low. ACC holds low, B the selector, DPTR the second address |
+| `_keil_load_plus(slot, offset)` | DPTR, BR7 | Reads an XDATA triple, adds B:R7 to its 16-bit address and returns R321 with selector intact. ACC holds the new high byte, DPTR the last slot address. Flags follow the high-byte addition |
+| `_keil_load_long0(p)`, `_keil_load_long(p)` | DPTR | Read four XDATA bytes into R0123 and R4567 respectively. DPTR advances three and ACC holds the low byte |
+| `_keil_copy2(dst, src)` | R540, R321 | Reads and writes the first byte before reading and writing the second. Both triples and R6:R7 survive. DPTR holds the last destination address, B its selector, ACC the last byte |
+
+For example, `_keil_copy2(&bytes[1], &bytes[0])` on `a9 db 48` leaves `a9 a9 a9` because the second read observes the first write. For a snapshot of the original two bytes use [`_keil_wordmove`](#overlapping-slots).
 
 ### Byte and word returns
 

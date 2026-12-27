@@ -153,6 +153,19 @@ STORAGE_CLASS;
 #define TYPE_TARGET_LONGLONG TYPE_QWORD
 #define TYPE_TARGET_ULONGLONG TYPE_UQWORD
 
+/* C51 group indices live in the type. The byte at index zero is
+   always the least significant byte, regardless of object layout. */
+enum { C51_VOID = 1, C51_CARRY = 2 };
+enum { C51_ACC = 8, C51_B, C51_DPL, C51_DPH, C51_NREGS };
+struct keil_registers
+{
+  const char *name;
+  unsigned char width;
+  unsigned char reg[4];
+};
+extern const struct keil_registers keilRegisters[];
+unsigned keilRegisterGroup (const char *name);
+
 /* specifier is the last in the type-chain */
 typedef struct specifier
 {
@@ -279,6 +292,7 @@ typedef struct sym_link
     unsigned iar:1;                 /* IAR calling convention               */
     unsigned cosmic:1;              /* Cosmic calling convention            */
     unsigned keil:1;                /* MCS-51 C51 register convention       */
+    unsigned char keil_layout[4];   /* named result and up to three inputs */
     unsigned char keil_space;       /* DATA, IDATA or XDATA parameter block */
     unsigned char keil_regs;        /* number of arguments sent in registers */
     unsigned keil_reverse:1;        /* save prefix in reverse argument order */
@@ -327,6 +341,7 @@ typedef struct symbol
                                        the "fam" is stored here. Because the length can be different from symbol
                                        to symbol AND v_struct isn't copied in copyLinkChain(), it's located here
                                        in the symbol and not in v_struct or the declarator */
+  unsigned keil_live:4;             /* explicit volatile active register, R2..R7 */
   unsigned implicit:1;              /* implicit flag                     */
   unsigned undefined:1;             /* undefined variable                */
   unsigned infertype:1;             /* type should be inferred from first assign */
@@ -451,6 +466,8 @@ extern sym_link *validateLink (sym_link * l,
 #define FUNC_INTNO(x) (x->funcAttrs.intno)
 #define FUNC_SDCCCALL(x) (x->funcAttrs.sdcccall)
 #define FUNC_ISKEIL(x) (x->funcAttrs.keil)
+#define FUNC_KEIL_LAYOUT(x) (x->funcAttrs.keil_layout)
+#define FUNC_KEIL_RESULT(x) (FUNC_KEIL_LAYOUT (x)[0])
 #define FUNC_KEIL_SPACE(x) (x->funcAttrs.keil_space)
 #define FUNC_KEIL_REGS(x) (x->funcAttrs.keil_regs)
 #define FUNC_KEIL_REVERSE(x) (x->funcAttrs.keil_reverse)

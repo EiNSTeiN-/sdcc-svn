@@ -6,13 +6,24 @@
 
 static set *privateInterfaces;
 
+static void
+c51Layout (FILE *of, sym_link *type)
+{
+  unsigned i;
+  for (i = 0; i < 4 && FUNC_KEIL_LAYOUT (type)[i]; i++)
+    fprintf (of, ".%s", keilRegisters[FUNC_KEIL_LAYOUT (type)[i]].name);
+}
+
 /* Keep the extended interface in the object itself. In particular, two
    pointers of equal width need not name the same address space. */
 static void
 c51Type (FILE *of, sym_link *type)
 {
   if (IS_FUNCPTR (type))
-    fprintf (of, "f%u.%u", getSize (type), FUNC_ISKEIL (type->next));
+    {
+      fprintf (of, "f%u.%u", getSize (type), FUNC_ISKEIL (type->next));
+      c51Layout (of, type->next);
+    }
   else if (IS_PTR (type))
     fprintf (of, "p%u.%u", getSize (type), DCL_TYPE (type));
   else if (IS_VOID (type))
@@ -34,7 +45,8 @@ c51Interfaces (FILE *of)
     {
       sym_link *t = sym->type;
       value *arg;
-      if (!IS_FUNC (t) || (!FUNC_KEIL_SPACE (t) && !FUNC_KEIL_IMPORT (t) && !FUNC_KEIL_GATE (t)) ||
+      if (!IS_FUNC (t) || (!FUNC_KEIL_SPACE (t) && !FUNC_KEIL_IMPORT (t) &&
+                            !FUNC_KEIL_GATE (t) && !FUNC_KEIL_RESULT (t)) ||
           (!sym->used && !FUNC_HASBODY (t)))
         continue;
       if (!marked)
@@ -68,6 +80,11 @@ c51Interfaces (FILE *of)
         fprintf (of, "gate%u.%u.%u/", FUNC_KEIL_BANK (t), FUNC_KEIL_TAGGED (t), FUNC_KEIL_TAG (t));
       if (FUNC_KEIL_IMPORT (t))
         fprintf (of, "entry%u/", FUNC_KEIL_ENTRY (t));
+      if (FUNC_KEIL_RESULT (t))
+        {
+          c51Layout (of, t);
+          fputc ('/', of);
+        }
       c51Type (of, t->next);
       for (arg = FUNC_ARGS (t); arg; arg = arg->next)
         {
@@ -79,7 +96,7 @@ c51Interfaces (FILE *of)
 }
 
 /* Store the register prefix before any prologue can repurpose the
-   incoming registers. R0 is never part of a C51 argument. */
+   incoming registers. The fixed-block prefix always leaves R0 free. */
 void
 c51HomeParameters (symbol *sym)
 {
@@ -128,6 +145,57 @@ c51HomeParameters (symbol *sym)
     }
 }
 
+/* Copy SFR inputs to unused active registers before a stack adjustment
+   or pointer load can destroy them. The allocation is per function and
+   must include unused parameters in the declared interface. */
+static unsigned inputReg[C51_NREGS];
+
+static void
+c51PlanInputs (sym_link *t)
+{
+  unsigned i, j, used = 0;
+  for (i = 0; i < C51_NREGS; i++)
+    inputReg[i] = i;
+  for (i = 1; i <= 3 && FUNC_KEIL_LAYOUT (t)[i]; i++)
+    {
+      const struct keil_registers *g = &keilRegisters[FUNC_KEIL_LAYOUT (t)[i]];
+      for (j = 0; j < g->width; j++)
+        used |= 1u << g->reg[j];
+    }
+  for (i = C51_ACC; i < C51_NREGS; i++)
+    if (used & (1u << i))
+      {
+        for (j = 0; j < 8 && (used & (1u << j)); j++)
+          ;
+        if (j == 8)
+          {
+            werror (E_C51_INTERFACE, "too many __keil_regs input bytes");
+            return;
+          }
+        inputReg[i] = j;
+        used |= 1u << j;
+      }
+}
+
+const char *const c51RegName[C51_NREGS] = {
+  "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "a", "b", "dpl", "dph"
+};
+
+void
+c51SaveInputs (void)
+{
+  unsigned i;
+  for (i = C51_ACC; i < C51_NREGS; i++)
+    if (inputReg[i] < 8)
+      emitcode ("mov", "r%u,%s", inputReg[i], c51RegName[i]);
+}
+
+int
+c51InputReg (int group, int offset)
+{
+  return inputReg[keilRegisters[group].reg[offset]];
+}
+
 /* Keep all references, including those in the defining module, on
    the common entry. Only the gate itself can see the window label.
    The linker supplies the device-specific operands and bank bases. */
@@ -135,6 +203,8 @@ void
 c51FunctionEntry (symbol *sym, struct dbuf_s *out)
 {
   sym_link *t = sym->type;
+  if (FUNC_KEIL_RESULT (t))
+    c51PlanInputs (t);
   if (FUNC_KEIL_IMPORT (t))
     werror (E_C51_INTERFACE, "__keil_entry binds an external declaration and cannot have a body");
   if (IS_STATIC (sym->etype) && (FUNC_KEIL_SPACE (t) || FUNC_KEIL_GATE (t)))
@@ -146,6 +216,8 @@ c51FunctionEntry (symbol *sym, struct dbuf_s *out)
     }
 
   dbuf_printf (out, "\t.area C51GATES (CODE)\n%s:\n", sym->rname);
+  if (FUNC_KEIL_RESULT (t) && inputReg[C51_ACC] < 8)
+    dbuf_printf (out, "\tmov\tr%u,a\n", inputReg[C51_ACC]);
   if (FUNC_KEIL_TAGGED (t))
     dbuf_append_str (out, "\tpush\t__c51_marker\n");
   dbuf_printf (out,
@@ -157,6 +229,8 @@ c51FunctionEntry (symbol *sym, struct dbuf_s *out)
                "\tmov\t__c51_selector,a\n", FUNC_KEIL_BANK (t));
   if (FUNC_KEIL_TAGGED (t))
     dbuf_printf (out, "\tmov\t__c51_marker,#0x%02x\n", FUNC_KEIL_TAG (t));
+  if (FUNC_KEIL_RESULT (t) && inputReg[C51_ACC] < 8)
+    dbuf_printf (out, "\tmov\ta,r%u\n", inputReg[C51_ACC]);
   dbuf_printf (out, "\tlcall\t__c51_body%s\n\tpop\t__c51_selector\n", sym->rname);
   if (FUNC_KEIL_TAGGED (t))
     dbuf_append_str (out, "\tpop\t__c51_marker\n");

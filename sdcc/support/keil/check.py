@@ -413,6 +413,20 @@ def check_signatures(cwd, cc):
         "static void f(void) __keil __keil_entry(3);",
         "void f(void) __acall __banked;",
         "void f(__bit b) __keil;",
+        "char f(void) __keil_regs(ACC);",
+        "char f(void) __keil __keil_regs(CY);",
+        "void f(void) __keil __keil_regs(VOID, ACC);",
+        "int f(char) __keil __keil_regs(BA);",
+        "void f(char, char *) __keil __keil_regs(VOID, R1, R321);",
+        "void f(int, int, int) __keil __keil_regs(VOID, BR7, R45, R67);",
+        "int f(void) __keil __keil_regs(R8);",
+        "void *f(void) __keil __keil_regs(DPTR);",
+        "char __xdata *f(void) __keil __keil_regs(R321);",
+        "char f(char) __keil __keil_regs(ACC, R5) __keil_params(0x2000);",
+        "char f(char) __keil __keil_regs(ACC, R5) __keil_regs(ACC, R5);",
+        "void f(long, long, char) __keil __keil_regs(VOID, R0123, R4567, B);",
+        "char f(register volatile char x) __keil __keil_regs(ACC, R1) { return x; }",
+        "void f(register volatile int x) __keil __keil_regs(VOID, R45) { x = 2; }",
         "long long f(void) __keil;",
         "int f(void) __carry_zero;",
         "void f(void) __keil __carry_zero;",
@@ -445,7 +459,8 @@ def check_control(cwd, cc, stock):
 
 
 def main():
-    from extended import check_blocks, check_block_errors, check_banks, check_bank_errors, check_moves
+    from extended import (check_blocks, check_block_errors, check_banks, check_bank_errors,
+                          check_moves, check_named, check_named_errors, check_groups)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
     parser.add_argument("--sim", default="s51")
@@ -475,11 +490,14 @@ def main():
                             move_flags += ["--nogcse", "--nolabelopt", "--noinvariant",
                                            "--noinduction", "--noloopreverse", "--nolospre"]
                         check_moves(cwd, args.cc, args.sim, move_flags)
+                        check_named(cwd, args.cc, args.sim, [*flags, mode] + (["--keil-helpers"] if peep else []))
                         if mode == "--keil-data":
                             extended = [*flags, mode] + (["--keil-helpers"] if peep else [])
                             check_blocks(cwd, args.cc, args.sim, extended)
                             check_banks(cwd, args.cc, args.sim, extended)
         check_bank_errors(cwd, args.cc, args.stock)
+        check_named_errors(cwd, args.cc, args.stock)
+        check_groups(cwd, args.cc, args.sim)
         check_block_errors(cwd, args.cc, args.stock)
         check_mixed(cwd, args.cc)
         check_signatures(cwd, args.cc)

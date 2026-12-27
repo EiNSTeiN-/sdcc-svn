@@ -1485,7 +1485,8 @@ printIvalFuncPtr (sym_link * type, initList * ilist, struct dbuf_s *oBuf)
       /* A callback initializer may be the only reference, without
          any CALL iCode to mark this external interface as used. */
       if (IS_FUNC (fn->type) && !IS_STATIC (fn->etype) &&
-          (FUNC_KEIL_IMPORT (fn->type) || FUNC_KEIL_GATE (fn->type) || FUNC_KEIL_SPACE (fn->type)))
+          (FUNC_KEIL_IMPORT (fn->type) || FUNC_KEIL_GATE (fn->type) || FUNC_KEIL_SPACE (fn->type) ||
+           FUNC_KEIL_RESULT (fn->type)))
         {
           fn->used = 1;
           addSetIfnotP (&publics, fn);

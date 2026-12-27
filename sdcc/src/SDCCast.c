@@ -7035,7 +7035,7 @@ static void
 processRegParms (value * args, ast * body)
 {
   for (; args; args = args->next)
-    if (IS_REGPARM (args->etype) && args->sym)
+    if (IS_REGPARM (args->etype) && args->sym && !args->sym->keil_live)
       addSymToBlock (args->sym, body);
 }
 

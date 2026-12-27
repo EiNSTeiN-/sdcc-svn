@@ -720,6 +720,14 @@ aopForSym (iCode * ic, symbol * sym, bool result)
       return sym->aop;
     }
 
+  if (sym->keil_live)
+    {
+      sym->aop = aop = newAsmop (AOP_REG);
+      aop->size = 1;
+      aop->aopu.aop_reg[0] = REG_WITH_INDEX (R0_IDX - sym->keil_live);
+      return aop;
+    }
+
   /* assign depending on the storage class */
   /* if it is on the stack or indirectly addressable */
   /* space we need to assign either r0 or r1 to it   */
@@ -3159,6 +3167,40 @@ c51MoveRegs (int *reg)
     }
 }
 
+/* SEND and RECEIVE share the same group ID. SFR inputs have already
+   been captured by c51SaveInputs when a RECEIVE is processed. */
+static int
+c51ArgByte (int argreg, int offset, bool receive)
+{
+  int group = argreg - C51_NAMED_BASE;
+  if (group < 0)
+    return C51_REG (argreg - C51_ARG_BASE, offset);
+  return receive ? c51InputReg (group, offset) : keilRegisters[group].reg[offset];
+}
+
+/* Copy every SFR destination before permuting its register sources.
+   The permutation may use A as a temporary. */
+static void
+c51MoveFromBank (int *reg)
+{
+  int i;
+  bool moves = FALSE;
+  for (i = 0; i < 8; i++)
+    if (reg[i] && reg[i] != i + 1)
+      moves = TRUE;
+  for (i = C51_ACC; i < C51_NREGS; i++)
+    if (reg[i])
+      emitcode ("mov", "%s,r%d", c51RegName[i], reg[i] - 1);
+  if (moves)
+    {
+      if (reg[C51_ACC])
+        emitpush ("acc");
+      c51MoveRegs (reg);
+      if (reg[C51_ACC])
+        emitpop ("acc");
+    }
+}
+
 static bool
 c51InRegisters (operand *op)
 {
@@ -3172,13 +3214,13 @@ c51InRegisters (operand *op)
 }
 
 static void
-c51MapRegs (int *reg, operand *op, int lsb, bool receive)
+c51MapRegs (int *reg, operand *op, int argreg, bool receive)
 {
   int i;
   for (i = 0; i < operandSize (op); i++)
     {
       int local = R0_IDX - OP_SYMBOL (op)->regs[i]->rIdx;
-      int abi = C51_REG (lsb, i);
+      int abi = c51ArgByte (argreg, i, receive);
       reg[receive ? local : abi] = 1 + (receive ? abi : local);
     }
 }
@@ -3206,7 +3248,7 @@ c51SendOne (operand *op, int lsb)
     }
   if (c51InRegisters (op))
     {
-      c51MapRegs (reg, op, lsb, FALSE);
+      c51MapRegs (reg, op, lsb + C51_ARG_BASE, FALSE);
       c51MoveRegs (reg);
       return;
     }
@@ -3223,32 +3265,41 @@ c51SendOne (operand *op, int lsb)
     }
 }
 
+/* A rematerializable address (including a constant field offset) has
+   no register source. Install it after all live inputs have moved. */
+static bool
+c51Immediate (operand *op)
+{
+  return isOperandLiteral (op) || (IS_ITEMP (op) && OP_SYMBOL (op)->remat && OP_SYMBOL (op)->isspilt);
+}
+
 static void
 c51Send (set *sendSet)
 {
   iCode *sic;
   iCode *constant[3];
   int nconstant = 0;
-  int i, n = 0, target[8], reg[8] = {0};
+  int i, n = 0, target[C51_NREGS], reg[C51_NREGS] = {0};
+  bool accSet = FALSE;
 
   saveRegisters (setFirstItem (sendSet));
   for (sic = setFirstItem (sendSet); sic; sic = setNextItem (sendSet))
     {
-      if (isOperandLiteral (IC_LEFT (sic)))
+      if (c51Immediate (IC_LEFT (sic)))
         {
           constant[nconstant++] = sic;
           continue;
         }
       if (!c51InRegisters (IC_LEFT (sic)))
         break;
-      c51MapRegs (reg, IC_LEFT (sic), sic->argreg - C51_ARG_BASE, FALSE);
+      c51MapRegs (reg, IC_LEFT (sic), sic->argreg, FALSE);
     }
   if (!sic)
     {
       /* Literal arguments have no source registers. Emit them after
          parallel moves, so a constant never destroys a live argument.
          A zero byte can use CLR A followed by a register transfer. */
-      c51MoveRegs (reg);
+      c51MoveFromBank (reg);
       while (nconstant)
         {
           int best = 0;
@@ -3264,14 +3315,18 @@ c51Send (set *sendSet)
           lsb = sic->argreg - C51_ARG_BASE;
           op = IC_LEFT (sic);
           aopOp (op, sic, FALSE);
-          if (AOP_SIZE (op) == 1 && operandLitValue (op) == 0)
+          if (sic->argreg >= C51_NAMED_BASE && isOperandLiteral (op) &&
+              c51ArgByte (sic->argreg, 0, FALSE) == C51_DPL && AOP_SIZE (op) == 2)
+            emitcode ("mov", "dptr,#0x%04x", (unsigned)operandLitValueUll (op) & 0xffff);
+          else if (sic->argreg < C51_NAMED_BASE && isOperandLiteral (op) && AOP_SIZE (op) == 1 && operandLitValue (op) == 0)
             {
               emitcode ("clr", "a");
               emitcode ("mov", "r%d,a", lsb);
             }
           else
             for (i = AOP_SIZE (op) - 1; i >= 0; i--)
-              emitcode ("mov", "r%d,%s", C51_REG (lsb, i), aopGet (op, i, FALSE, FALSE));
+              emitcode ("mov", "%s,%s", c51RegName[c51ArgByte (sic->argreg, i, FALSE)],
+                        aopGet (op, i, FALSE, FALSE));
           freeAsmop (op, NULL, sic, TRUE);
         }
       return;
@@ -3287,7 +3342,7 @@ c51Send (set *sendSet)
       bool saved;
       aopOp (op, sic, FALSE);
       saved = count != _G.r0Pushed + _G.r1Pushed;
-      if (!saved && elementsInSet (sendSet) == 1 && AOP_TYPE (op) != AOP_R1)
+      if (sic->argreg < C51_NAMED_BASE && !saved && elementsInSet (sendSet) == 1 && AOP_TYPE (op) != AOP_R1)
         {
           c51SendOne (op, lsb);
           freeAsmop (op, NULL, sic, TRUE);
@@ -3301,17 +3356,33 @@ c51Send (set *sendSet)
             emitcode ("mov", "%s,a", fReturn[i]);
           else if (!saved)
             emitpush ("acc");
-          target[n++] = C51_REG (lsb, offset);
+          target[n++] = c51ArgByte (sic->argreg, offset, FALSE);
         }
       freeAsmop (op, NULL, sic, TRUE);
       if (saved)
         for (i = 0; i < size; i++)
-          emitpush (fReturn[i]);
+          emitpush (i == 3 ? "acc" : fReturn[i]);
     }
   while (n)
     {
-      emitpop ("acc");
-      emitcode ("mov", "r%d,a", target[--n]);
+      int dest = target[--n];
+      if (dest >= C51_ACC)
+        {
+          if (dest == C51_ACC)
+            accSet = TRUE;
+          emitpop (dest == C51_ACC ? "acc" : c51RegName[dest]);
+        }
+      else if (accSet)
+        {
+          emitcode ("xch", "a,r%d", dest);
+          emitpop ("acc");
+          emitcode ("xch", "a,r%d", dest);
+        }
+      else
+        {
+          emitpop ("acc");
+          emitcode ("mov", "r%d,a", dest);
+        }
     }
 }
 
@@ -3325,7 +3396,51 @@ c51Capture (sym_link *ftype)
     return;
   lsb = c51ResultReg (ftype->next);
   for (i = 0; i < getSize (ftype->next); i++)
-    emitcode ("mov", "%s,r%d", fReturn[i], C51_REG (lsb, i));
+    {
+      int src = FUNC_KEIL_RESULT (ftype) ? keilRegisters[FUNC_KEIL_RESULT (ftype)].reg[i] : C51_REG (lsb, i);
+      if (!EQ (fReturn[i], c51RegName[src]))
+        emitcode ("mov", "%s,%s", fReturn[i], c51RegName[src]);
+    }
+}
+
+/*-----------------------------------------------------------------*/
+/* Translate a named helper result for an immediate C51 return, or
+   publish a compiled C result in its declared registers. In either
+   direction the internal C51 form lives entirely in the active bank. */
+static void
+c51TransferResult (sym_link *ftype, bool publish)
+{
+  const struct keil_registers *g = &keilRegisters[FUNC_KEIL_RESULT (ftype)];
+  int i, reg[C51_NREGS] = {0};
+  int lsb = c51ResultReg (ftype->next);
+  bool moves = FALSE, acc = FALSE;
+
+  for (i = 0; i < g->width; i++)
+    {
+      int named = g->reg[i], normal = C51_REG (lsb, i);
+      if (publish)
+        reg[named] = 1 + normal;
+      else if (named < 8)
+        {
+          reg[normal] = 1 + named;
+          moves |= normal != named;
+        }
+      else if (named == C51_ACC)
+        acc = TRUE;
+    }
+  if (publish)
+    {
+      c51MoveFromBank (reg);
+      return;
+    }
+  if (moves && acc)
+    emitpush ("acc");
+  c51MoveRegs (reg);
+  if (moves && acc)
+    emitpop ("acc");
+  for (i = 0; i < g->width; i++)
+    if (g->reg[i] >= C51_ACC)
+      emitcode ("mov", "r%d,%s", C51_REG (lsb, i), c51RegName[g->reg[i]]);
 }
 
 /*-----------------------------------------------------------------*/
@@ -3583,6 +3698,8 @@ genCall (iCode * ic)
       IS_BIT (dtype->next) == IS_BIT (currFunc->type->next) &&
       c51ResultReg (dtype->next) == c51ResultReg (currFunc->type->next))
     {
+      if (FUNC_KEIL_RESULT (dtype))
+        c51TransferResult (dtype, FALSE);
       ic->next->generated = 1;
       assignResultGenerated = TRUE;
     }
@@ -3960,6 +4077,8 @@ genFunction (iCode * ic)
 
   if (FUNC_KEIL_HOMED (ftype))
     c51HomeParameters (sym);
+  if (FUNC_KEIL_RESULT (ftype))
+    c51SaveInputs ();
 
   if (IFFUNC_ISNAKED (ftype))
     {
@@ -4677,6 +4796,8 @@ genEndFunction (iCode * ic)
         }
       else
         {
+          if (FUNC_KEIL_RESULT (ftype))
+            c51TransferResult (ftype, TRUE);
           if (FUNC_CARRY_ZERO (ftype))
             {
               /* Subtract one without changing the returned registers.
@@ -12182,7 +12303,7 @@ c51Receive (iCode *first)
       if (!c51InRegisters (IC_RESULT (ic)))
         allRegs = FALSE;
       else
-        c51MapRegs (reg, IC_RESULT (ic), ic->argreg - C51_ARG_BASE, TRUE);
+        c51MapRegs (reg, IC_RESULT (ic), ic->argreg, TRUE);
       ic->generated = 1;
     }
   if (allRegs)
@@ -12193,13 +12314,12 @@ c51Receive (iCode *first)
 
   for (ic = last; ; ic = ic->prev)
     {
-      int lsb = ic->argreg - C51_ARG_BASE;
       operand *op = IC_RESULT (ic);
       int size = operandSize (op);
       for (i = size - 1; i >= 0; i--)
         {
           int offset = IS_TRUE_SYMOP (op) && objectInC51Order (op) ? size - 1 - i : i;
-          emitcode ("mov", "a,r%d", C51_REG (lsb, offset));
+          emitcode ("mov", "a,r%d", c51ArgByte (ic->argreg, offset, TRUE));
           emitpush ("acc");
         }
       if (ic == first)
@@ -12492,6 +12612,18 @@ c51ReturnOf (iCode *ic, operand *op)
   return ic && ic->op == RETURN && IC_LEFT (ic) && isOperandEqual (IC_LEFT (ic), op);
 }
 
+/* A cast to (const volatile) void * within the same address space
+   changes neither the register representation nor the memory traffic. */
+static bool
+c51PointerCast (iCode *ic)
+{
+  if (!IS_CAST_ICODE (ic) || !IS_ITEMP (IC_RESULT (ic)) || !IS_ITEMP (IC_RIGHT (ic)))
+    return FALSE;
+  sym_link *dest = operandType (IC_RESULT (ic)), *src = operandType (IC_RIGHT (ic));
+  return IS_PTR (dest) && IS_PTR (src) && DCL_TYPE (dest) == DCL_TYPE (src) &&
+    !IS_FUNCPTR (dest) && !IS_FUNCPTR (src) && getSize (dest) == getSize (src);
+}
+
 /* A forwarding wrapper needs only the permutation from incoming to
    outgoing ABI registers. Bypass local allocation when the entire body
    consists of parameter receives, sends, a direct call and its return.
@@ -12500,30 +12632,36 @@ static bool
 c51ForwardArgs (iCode *first)
 {
   iCode *send, *call, *end;
-  int reg[8] = {0};
+  int reg[C51_NREGS] = {0};
 
   if (first->prev && first->prev->op == RECEIVE)
     return FALSE;
   for (send = first; send && send->op == RECEIVE; send = send->next)
     if (!c51InRegisters (IC_RESULT (send)))
       return FALSE;
+  while (send && (resultRemat (send) || c51PointerCast (send)))
+    send = send->next;
   if (!send || send->op != SEND)
     return FALSE;
   for (call = send; call && call->op == SEND; call = call->next)
     {
       iCode *src;
+      operand *input = IC_LEFT (call);
       int i;
       if (call->argreg < C51_ARG_BASE)
         return FALSE;
-      if (isOperandLiteral (IC_LEFT (call)))
+      if (c51Immediate (IC_LEFT (call)))
         continue;
-      for (src = first; src != send; src = src->next)
-        if (isOperandEqual (IC_LEFT (call), IC_RESULT (src)))
+      for (src = send->prev; src && src->op != RECEIVE; src = src->prev)
+        if (c51PointerCast (src) && isOperandEqual (input, IC_RESULT (src)))
+          input = IC_RIGHT (src);
+      for (src = first; src != send && src->op == RECEIVE; src = src->next)
+        if (isOperandEqual (input, IC_RESULT (src)))
           break;
-      if (src == send || operandSize (IC_LEFT (call)) != operandSize (IC_RESULT (src)))
+      if (src == send || src->op != RECEIVE || operandSize (IC_LEFT (call)) != operandSize (IC_RESULT (src)))
         return FALSE;
       for (i = 0; i < operandSize (IC_LEFT (call)); i++)
-        reg[C51_REG (call->argreg - C51_ARG_BASE, i)] = 1 + C51_REG (src->argreg - C51_ARG_BASE, i);
+        reg[c51ArgByte (call->argreg, i, FALSE)] = 1 + c51ArgByte (src->argreg, i, TRUE);
     }
   if (!call || call->op != CALL || !FUNC_ISKEIL (operandType (IC_LEFT (call))) || call->parmBytes)
     return FALSE;
@@ -12532,11 +12670,11 @@ c51ForwardArgs (iCode *first)
     end = end->next;
   if (!end || end->op != LABEL || IC_LABEL (end) != returnLabel)
     return FALSE;
-  c51MoveRegs (reg);
+  c51MoveFromBank (reg);
   for (; first != send; first = first->next)
     first->generated = 1;
   for (; send != call; send = send->next)
-    if (!isOperandLiteral (IC_LEFT (send)))
+    if (!c51Immediate (IC_LEFT (send)))
       send->generated = 1;
   return TRUE;
 }
@@ -12564,7 +12702,7 @@ c51ByteArg (iCode *first, operand *op)
   iCode *ic;
   for (ic = first; ic && ic->op == RECEIVE; ic = ic->next)
     if (isOperandEqual (op, IC_RESULT (ic)))
-      return ic->argreg - C51_ARG_BASE;
+      return c51ArgByte (ic->argreg, 0, TRUE);
   return -1;
 }
 

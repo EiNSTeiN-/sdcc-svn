@@ -2902,6 +2902,9 @@ geniCodeAddressOf (operand * op)
       return op;
     }
 
+  if (IS_SYMOP (op) && OP_SYMBOL (op)->keil_live)
+    werror (E_C51_INTERFACE, "an active register parameter has no fixed address");
+
   /* lvalue check already done in decorateType */
   /* this must be a lvalue */
 /*     if (!op->isaddr && !IS_AGGREGATE(optype)) { */
@@ -3683,7 +3686,7 @@ geniCodeReceive (value * args, operand * func)
   /* for all arguments that are passed in registers */
   while (args)
     {
-      if (IS_REGPARM (args->etype))
+      if (IS_REGPARM (args->etype) && !(args->sym && args->sym->keil_live))
         {
           operand *opr = operandFromValue (args);
           operand *opl;

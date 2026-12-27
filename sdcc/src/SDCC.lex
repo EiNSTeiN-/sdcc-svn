@@ -203,6 +203,7 @@ static void checkCurrFile (const char *s);
 "__cosmic"              { count (); TKEYWORD (COSMIC); }
 "__sdcccall"            { count (); return SDCCCALL; }
 "__keil"                { count (); TKEYWORD (KEIL); }
+"__keil_regs"           { count (); TKEYWORD (KEIL_REGS); }
 "__keil_params"         { count (); TKEYWORD (KEIL_PARAMS); }
 "__keil_reverse"        { count (); TKEYWORD (KEIL_REVERSE); }
 "__keil_nohome"         { count (); TKEYWORD (KEIL_NOHOME); }

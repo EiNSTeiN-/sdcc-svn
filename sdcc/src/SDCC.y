@@ -147,7 +147,7 @@ keilBank (ast *bank, ast *marker)
 %token DUMMY_READ_VOLATILE ENDCRITICAL SWAP INLINE NORETURN RESTRICT SMALLC RAISONANCE IAR COSMIC SDCCCALL PRESERVES_REGS Z88DK_FASTCALL Z88DK_CALLEE ALIGNAS Z88DK_SHORTCALL Z88DK_PARAMS_OFFSET
 %token GENERIC GENERIC_ASSOC_LIST GENERIC_ASSOCIATION
 %token ASM
-%token KEIL ACALL CARRY_ZERO KEIL_PARAMS KEIL_ENTRY KEIL_BANK KEIL_REVERSE KEIL_NOHOME
+%token KEIL ACALL CARRY_ZERO KEIL_REGS KEIL_PARAMS KEIL_ENTRY KEIL_BANK KEIL_REVERSE KEIL_NOHOME
 
 %type <yyint> Interrupt_storage
 %type <attr> attribute_specifier_sequence attribute_specifier_sequence_opt attribute_specifier attribute_list attribute
@@ -2318,6 +2318,20 @@ function_attributes
                         $$->funcAttrs.z88dk_shortcall_rst = rst;
                         $$->funcAttrs.z88dk_shortcall_val = value;
                         FUNC_ISZ88DK_SHORTCALL($$) = 1;
+                     }
+   |  KEIL_REGS '(' identifier_list ')'
+                     {
+                       /* identifier_list is built in reverse source order. */
+                       const symbol *item;
+                       unsigned n = 0;
+                       $$ = newLink (SPECIFIER);
+                       for (item = $3; item; item = item->next)
+                         n++;
+                       if (n > 4)
+                         werror (E_C51_INTERFACE, "__keil_regs accepts a result and up to three arguments");
+                       else
+                         for (item = $3; item; item = item->next)
+                           FUNC_KEIL_LAYOUT ($$)[--n] = keilRegisterGroup (item->name);
                      }
    |  PRESERVES_REGS '(' identifier_list ')'
                      {

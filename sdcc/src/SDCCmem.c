@@ -657,6 +657,25 @@ allocParms (value *val, bool smallc)
           return;
         }
         
+      /* An explicitly named volatile register parameter designates
+         the register itself. It has no address and no entry copy. */
+      if (FUNC_KEIL_RESULT (currFunc->type) && pNum <= 3 &&
+          SPEC_SCLS (lval->sym->etype) == S_REGISTER && IS_VOLATILE (lval->type))
+        {
+          unsigned group = FUNC_KEIL_LAYOUT (currFunc->type)[pNum];
+          unsigned reg = keilRegisters[group].reg[0];
+          if (keilRegisters[group].width != 1 || reg < 2 || reg > 7)
+            werror (E_C51_INTERFACE, "volatile register inputs require R2 through R7");
+          else
+            {
+              lval->sym->keil_live = reg;
+              lval->sym->ismyparm = 1;
+              lval->sym->localof = currFunc;
+              SPEC_OCLS (lval->sym->etype) = data;
+              continue;
+            }
+        }
+
       /* check the declaration */
       checkDecl (lval->sym, 0);
 

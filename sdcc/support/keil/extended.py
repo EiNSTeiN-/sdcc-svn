@@ -137,6 +137,9 @@ def execute(cwd, sim, setup, start, stop, bank, initial, extra=()):
                               "dump /h sfr 208 208 1", *extra])
     if f"Stop at 0x{stop:06x}:" not in out:
         raise AssertionError(f"return from {start:04x} to {stop:04x}\n{out[-1000:]}")
+    # "set mem" also prints a dump. Match only observations made at
+    # the return breakpoint, even for a preloaded eight-byte row.
+    out = out.rsplit(f"Stop at 0x{stop:06x}:", 1)[1]
     regs = dump(out, 0, 32)
     expect(dump(out, 128, 4)[1], 0x6f, "balanced caller stack")
     expect(dump(out, 208, 1)[0] & 0x18, bank << 3, "active PSW bank")
@@ -192,6 +195,10 @@ def check_banks(cwd, cc, sim, flags):
         expect(dump(out, 0x35, 1)[0], old, "restored marker")
         expect(dump(out, 0x90, 1)[0], latch, "restored selector")
         expect(regs[7], (x+28) & 255, "nested return and two bound calls")
+        out, regs = execute(cwd, sim, chips + setup, addr["gated"], addr["stop"], bank, initial,
+                            ["dump /h iram 0x35 0x35 1", "dump /h sfr 0x90 0x90 1"])
+        expect((regs[7], dump(out, 0x35, 1)[0], dump(out, 0x90, 1)[0]),
+               (x ^ 0x2c, old, latch), "ACC argument and result across a gate")
 
 
 def check_bank_errors(cwd, cc, stock):
@@ -288,3 +295,172 @@ def check_moves(cwd, cc, sim, flags):
                     expect(dump(out, 240, 1)[0], 0x5c, "B preserved")
                     parity = bin(saved[-1]).count("1") & 1
                     expect(dump(out, 208, 1)[0], (0xc2 | bank << 3) + parity, "PSW and parity")
+
+
+def check_named(cwd, cc, sim, flags):
+    addr = compile_objects(cwd, cc, flags, ("named", "adapters"))
+    base = 0x46fe
+    contents = bytes.fromhex("a9 db 48 d2 7c 56 39 51")
+    order = "big" if "--keil-data" in flags else "little"
+    scalar = int.from_bytes(contents[:4], order)
+    pointer = {3: 1, 2: 0x46, 1: 0xfe}
+    xptr = {6: 0x46, 7: 0xfe}
+    # An independent import combines DPTR and the triple in ACC. It
+    # overwrites *all* active registers, B and DPTR after using them.
+    fixed = bytes.fromhex("e5 82 65 83 69 6a 6b") + bytes(
+        b for i in range(8) for b in (0x78+i, 0xb8+i)) + bytes.fromhex("75 f0 52 90 71 89 22")
+    fixed_value = 0x72 ^ 0x13 ^ 0xfe ^ 0x46 ^ 1
+    data = image(cwd)
+    if "--no-peep" not in flags:
+        for name, prefix, target, suffix in [
+            ("field", "90 00 05 12", "_keil_read_at", "ff 22"),
+            ("word", "12", "_keil_read_word", "ff ae f0 22"),
+            ("write", "ec 8d f0 02", "_keil_write_word", ""),
+            ("pair", "7d 01 7c 46 78 ff 02", "_keil_copy2", ""),
+        ]:
+            want = bytes.fromhex(prefix) + addr[target].to_bytes(2, "big") + bytes.fromhex(suffix)
+            expect(bytes(data[addr[name]+i] for i in range(len(want))), want, name + " direct sequence")
+
+    for bank in range(4):
+        def setup_word(location, value):
+            return f"set mem xram {location} " + " ".join(map(str, value.to_bytes(2, order)))
+
+        def call(name, args, extra=(), events=None, source=contents):
+            initial, setup = registers(bank, addr["stop"], args)
+            setup += [f"set mem xram {base} " + " ".join(map(str, source)),
+                      setup_word(0x4220, 0x1372), "set mem sfr 0xf0 0xc6",
+                      "set mem sfr 0x82 0xfe 0x46",
+                      "set mem rom 0x2350 " + " ".join(map(str, fixed)), *extra]
+            if events is not None:
+                check_events(cwd, sim, addr[name], addr["stop"], events, range(base-1, base+9), setup)
+            out, regs = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial, [
+                "dump /h xram 0x46fe 0x4705 8", "dump /h sfr 224 224 1", "dump /h sfr 240 240 1"])
+            return (regs, dump(out, 224, 1)[0], dump(out, 240, 1)[0],
+                    int.from_bytes(dump(out, 128, 4)[2:], "little"),
+                    dump(out, 208, 1)[0], dump(out, base, 8))
+
+        read = [("read", base+i) for i in range(6)]
+        regs, acc, b, dptr, _, _ = call("field", pointer, events=[read[5]])
+        expect(regs[7], contents[5], "byte returned in ACC")
+        regs, acc, b, dptr, _, _ = call("_keil_read_at", pointer, ["set mem sfr 0x82 5 0"])
+        expect((regs[1:4], acc, b, dptr), (b"\xfe\x46\x01", 0x56, 1, base+5), "live triple and offset")
+        expect(call("word", pointer, events=read[:2])[0][6:8], contents[:2], "caller of B:A getter")
+        regs, acc, b, dptr, psw, _ = call("_keil_read_word", pointer)
+        expect((b, acc, dptr, psw & 0xc4), (0xa9, 0xdb, base+1, 0xc0), "native word result")
+        regs, acc, b, dptr, _, mem = call("write", {**pointer, 4: 0x7c, 5: 0xe5},
+                                         events=[("write", base), ("write", base+1)])
+        expect(mem, b"\x7c\xe5" + contents[2:], "A:B word store")
+        for name in ("first", "second"):
+            expect(call(name, xptr, events=read[:4])[0][4:8], contents[:4], name + " long result")
+        for name, offset in (("_keil_load_long0", 0), ("_keil_load_long", 4), ("load0", 0)):
+            regs, acc, b, dptr, psw, _ = call(name, {})
+            # A typed C load follows scalar order. Both hardware
+            # transfer helpers always take the first byte as the MSB.
+            expected = scalar.to_bytes(4, "big") if name == "load0" else contents[:4]
+            expect(regs[offset:offset+4], expected, name)
+            if name != "load0":
+                expect((acc, b, dptr, psw & 0xc4), (0xd2, 0xc6, base+3, 0xc0), "long reader state")
+        expect(call("adjust", {**xptr, 4: 0x24, 5: 0xc7}, events=read[:3])[0][1:4][::-1],
+               b"\xa9\x00\x0f", "B:R7 addition with address wrap")
+        regs, acc, b, dptr, psw, _ = call("_keil_load_plus", {7: 0xc7}, ["set mem sfr 0xf0 0x24"])
+        expect((acc, b, dptr, psw >> 7), (0, 0x24, base+2, 1), "slot result and carry")
+        events = [("read", base), ("write", base+1), ("read", base+1), ("write", base+2)]
+        regs, _, _, _, _, mem = call("pair", pointer, events=events)
+        expect(mem, contents[:1]*3 + contents[3:], "forward copy observes first store")
+        if "--no-peep" not in flags:
+            expect(regs[6:], registers(bank, addr["stop"], pointer)[0][bank*8+6:bank*8+8],
+                   "R6 and R7 preserved by direct pair")
+        expect(call("compose", {6: 0x38, 7: 0xe2})[0][6:8], bytes.fromhex("39 e7"), "AB to BA")
+        expect(call("combine", xptr)[0][4:8], (scalar ^ 0xb253a916).to_bytes(4, "big"), "live R0123 result")
+        expect(call("snapshot", pointer)[0][1:4], b"\xfe\x46\x01", "R540 result")
+        expect(call("transform", {7: 0x65})[0][7], 0x59, "ACC input and output")
+        for x in (0x57, 0x17):
+            expect(call("test", {7: x})[4] >> 7, int(x == 0x57), "named bit return")
+        for enabled in (0, 1):
+            initial, setup = registers(bank, addr["stop"], {**pointer, 5: 0x12})
+            setup += [f"set mem xram 0x4700 {enabled}", "set mem xram 0x47fe 0x6d 0xf3"]
+            events = ([("write", 0x4810+i) for i in range(3)] + [("read", 0x4700)] +
+                      [("write", a) for a in (0x480e, 0x480f, 0x4811)] +
+                      [("read", 0x4810+i) for i in range(3)] +
+                      [("read", 0x47fe), ("write", 0x4812), ("read", 0x47ff), ("write", 0x4813)])
+            check_events(cwd, sim, addr["conditional"], addr["stop"], events, (base, base+1), setup)
+            # Watch the active register separately. A disabled path must
+            # skip the read entirely, even when its value would be ignored.
+            first = simulate(cwd, sim, [*setup, "break regs r 5", "break xram w 0x480e",
+                                        f"pc {addr['conditional']}", "step 10000"])
+            expected = "read' at regs[0x5]" if enabled else "write' at xram[0x480e]"
+            if expected not in first:
+                raise AssertionError(first[-700:])
+            # Change active R5 after entry. An eager copy would see 0x12.
+            out = simulate(cwd, sim, [*setup, f"break {addr['_keil_read_at']}", f"break {addr['stop']}",
+                                      f"run {addr['conditional']}", f"set mem iram {bank*8+5} 0x9b",
+                                      "step 10000", "dump /h xram 0x480e 0x4813 6",
+                                      "dump /h iram 0 31 32", "dump /h sfr 0x81 0x81 1"])
+            marker = f"Stop at 0x{addr['stop']:06x}:"
+            if marker not in out or f"Stop at 0x{addr['_keil_read_at']:06x}:" not in out:
+                raise AssertionError(out[-1000:])
+            result = out.rsplit(marker, 1)[1]
+            expect(dump(result, 0x480e, 6), bytes([enabled*0x9b, 0x31, 1, 0x47, 0x6d, 0xf3]),
+                   "conditional active R5 and aliased pointer reload")
+            regs = dump(result, 0, 32)
+            k = bank*8
+            expect(regs[:k]+regs[k+8:], initial[:k]+initial[k+8:], "conditional inactive banks")
+            expect(dump(result, 0x81, 1)[0], 0x6f, "conditional stack")
+        where = addr["at"]
+        expect(call("indirect", {**pointer, 4: 0, 5: 5},
+                    [setup_word(0x4200, where)])[0][7], contents[5],
+               "indirect named C interface")
+        for name in ("live", "indirect_live"):
+            regs = call(name, {7: 0x82, 5: 0x57}, [setup_word(0x4200, 0x2350)])[0]
+            expect(regs[7], ((0x82 ^ fixed_value) + 0x57) & 255, name + " saved registers")
+
+
+def check_named_errors(cwd, cc, stock):
+    flags = ["-mmcs51", "--model-large", "--keil-data"]
+    run(cwd, cc, *flags, "-c", HERE / "named.c")
+    for abi, error in [("__keil_regs(AB, AB)", "Conflicting"), ("__keil_regs(BA, BA)", "Conflicting"),
+                       ("", "Missing")]:
+        (cwd / "other.c").write_text(f"""
+extern unsigned rotate(unsigned) __keil {abi};
+volatile unsigned result;
+void main(void) {{ result = rotate(0x1234); }}
+""")
+        run(cwd, cc, *flags, "-c", "other.c")
+        msg = run(cwd, cc, *flags, "-o", "app.ihx", "other.rel", "named.rel", reject=True)
+        if f"{error} C51 interface for _rotate" not in msg:
+            raise AssertionError(msg)
+
+
+def check_groups(cwd, cc, sim):
+    """Enter a compiled C definition directly with each supported register group."""
+    single = {f"R{i}": [i] for i in range(8)}
+    single.update({"ACC": ["a"], "B": ["b"], "DPL": ["l"], "DPH": ["h"]})
+    double = {"AB": ["a", "b"], "BA": ["b", "a"], "DPTR": ["h", "l"], "BR7": ["b", 7],
+              "R01": [0, 1], "R23": [2, 3], "R45": [4, 5], "R67": [6, 7]}
+    groups = {**single, **double, "R0123": [0, 1, 2, 3], "R4567": [4, 5, 6, 7]}
+    lines = ["#include <stdint.h>"]
+    for name, loc in groups.items():
+        ctype = f"uint{len(loc)*8}_t"
+        mask = int.from_bytes(bytes([0xad, 0x69, 0xfc, 0x13])[:len(loc)], "big")
+        lines.append(f"{ctype} echo_{name}({ctype} n) __keil __keil_regs({name}, {name}) "
+                     f"{{ return n ^ {hex(mask)}UL; }}")
+    lines.extend(["void stop(void) {}", "void main(void) { stop(); }"])
+    (cwd / "groups.c").write_text("\n".join(lines) + "\n")
+    for flags in ([], ["--stack-auto", "--fomit-frame-pointer", "--no-peep"]):
+        run(cwd, cc, "-mmcs51", "--model-large", "--keil-data", *flags, "-o", "app.ihx", "groups.c")
+        addr = symbols(cwd)
+        for bank in range(4):
+            for name, loc in groups.items():
+                incoming = [0x51 ^ bank, 0xf7, 0x3d, 0x22]
+                args = {k: v for k, v in zip(loc, incoming) if isinstance(k, int)}
+                initial, setup = registers(bank, addr["stop"], args)
+                sfr = {"a": 0xe0, "b": 0xf0, "l": 0x82, "h": 0x83}
+                setup += [f"set mem sfr {sfr[k]} {v}" for k, v in zip(loc, incoming) if k in sfr]
+                out, regs = execute(cwd, sim, setup, addr["echo_" + name], addr["stop"], bank, initial,
+                                    ["dump /h sfr 224 224 1", "dump /h sfr 240 240 1"])
+                result = dict(enumerate(regs))
+                result.update(a=dump(out, 224, 1)[0], b=dump(out, 240, 1)[0],
+                              l=dump(out, 128, 4)[2], h=dump(out, 128, 4)[3])
+                expect([result[k] for k in loc],
+                       [x ^ y for x, y in zip(incoming, (0xad, 0x69, 0xfc, 0x13))][:len(loc)],
+                       f"register group {name} in bank {bank}")

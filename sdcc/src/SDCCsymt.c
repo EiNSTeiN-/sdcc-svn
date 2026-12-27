@@ -27,6 +27,32 @@
 
 #include "SDCCsymt.h"
 
+const struct keil_registers keilRegisters[] = {
+  {"", 0}, {"VOID", 0}, {"CY", 0},
+  {"R0", 1, {0}}, {"R1", 1, {1}}, {"R2", 1, {2}}, {"R3", 1, {3}},
+  {"R4", 1, {4}}, {"R5", 1, {5}}, {"R6", 1, {6}}, {"R7", 1, {7}},
+  {"ACC", 1, {C51_ACC}}, {"B", 1, {C51_B}}, {"DPL", 1, {C51_DPL}}, {"DPH", 1, {C51_DPH}},
+  {"AB", 2, {C51_B, C51_ACC}}, {"BA", 2, {C51_ACC, C51_B}},
+  {"BR7", 2, {7, C51_B}}, {"DPTR", 2, {C51_DPL, C51_DPH}},
+  {"R01", 2, {1, 0}}, {"R23", 2, {3, 2}}, {"R45", 2, {5, 4}}, {"R67", 2, {7, 6}},
+  {"R321", 3, {1, 2, 3}}, {"R540", 3, {0, 4, 5}},
+  {"R0123", 4, {3, 2, 1, 0}}, {"R4567", 4, {7, 6, 5, 4}},
+  {NULL, 0}
+};
+
+unsigned
+keilRegisterGroup (const char *name)
+{
+  unsigned i;
+  if (!strcmp (name, "A"))
+    name = "ACC";
+  for (i = 1; keilRegisters[i].name; i++)
+    if (!strcmp (name, keilRegisters[i].name))
+      return i;
+  werror (E_C51_INTERFACE, "unknown __keil_regs register group");
+  return 0;
+}
+
 value *aggregateToPointer (value * val);
 void printTypeChainRaw (sym_link * start, FILE * of);
 
@@ -837,6 +863,12 @@ mergeSpec (sym_link * dest, sym_link * src, const char *name)
   FUNC_ISINLINE (dest) |= FUNC_ISINLINE (src);
   FUNC_ISNORETURN (dest) |= FUNC_ISNORETURN (src);
   FUNC_ISKEIL (dest) |= FUNC_ISKEIL (src);
+  if (FUNC_KEIL_RESULT (src))
+    {
+      if (FUNC_KEIL_RESULT (dest))
+        werror (E_C51_INTERFACE, "duplicate __keil_regs declaration");
+      memcpy (FUNC_KEIL_LAYOUT (dest), FUNC_KEIL_LAYOUT (src), sizeof (FUNC_KEIL_LAYOUT (dest)));
+    }
   if (FUNC_KEIL_GATE (src) || FUNC_KEIL_IMPORT (src))
     {
       if (FUNC_KEIL_GATE (dest) || FUNC_KEIL_IMPORT (dest))
@@ -2613,6 +2645,7 @@ static bool
 sameKeilInterface (const sym_link *a, const sym_link *b)
 {
   return FUNC_ISKEIL (a) == FUNC_ISKEIL (b) && FUNC_CARRY_ZERO (a) == FUNC_CARRY_ZERO (b) &&
+    !memcmp (FUNC_KEIL_LAYOUT (a), FUNC_KEIL_LAYOUT (b), sizeof (FUNC_KEIL_LAYOUT (a))) &&
     FUNC_KEIL_SPACE (a) == FUNC_KEIL_SPACE (b) && FUNC_KEIL_BASE (a) == FUNC_KEIL_BASE (b) &&
     FUNC_KEIL_REGS (a) == FUNC_KEIL_REGS (b) && FUNC_KEIL_REVERSE (a) == FUNC_KEIL_REVERSE (b) &&
     FUNC_KEIL_NOHOME (a) == FUNC_KEIL_NOHOME (b) && FUNC_KEIL_SPAN (a) == FUNC_KEIL_SPAN (b);
@@ -3514,6 +3547,29 @@ processFuncArgs (symbol *func, sym_link *funcType)
       (!FUNC_ISKEIL (funcType) || !options.keil_data || FUNC_ISNAKED (funcType) ||
        FUNC_ISINLINE (funcType) || (FUNC_ISREENT (funcType) && !options.stackAuto)))
     werror (E_C51_INTERFACE, "__keil_params requires --keil-data and a nonrecursive __keil function");
+  if (FUNC_KEIL_RESULT (funcType))
+    {
+      sym_link *result = funcType->next;
+      unsigned group = FUNC_KEIL_RESULT (funcType), nargs = 0, nbytes = 0;
+      if (!FUNC_ISKEIL (funcType) || FUNC_KEIL_SPACE (funcType) || FUNC_ISNAKED (funcType) ||
+          FUNC_ISINLINE (funcType) || FUNC_CARRY_ZERO (funcType))
+        werror (E_C51_INTERFACE, "__keil_regs requires a standalone __keil register interface");
+      /* A pointer return is first seen before pointerTypes resolves
+         its address space. Only validate complete declarators. */
+      if (result && (!IS_PTR (result) || (result->next && DCL_TYPE (result) != UPOINTER)) &&
+          (!IS_SPEC (result) || SPEC_NOUN (result)) &&
+          (IS_VOID (result) ? group != C51_VOID :
+           IS_BIT (result) ? group != C51_CARRY : getSize (result) != keilRegisters[group].width))
+        werror (E_C51_INTERFACE, "__keil_regs result does not match return type");
+      for (val = FUNC_ARGS (funcType); val && !IS_VOID (val->type); val = val->next)
+        {
+          nargs++;
+          if (nargs <= 3)
+            nbytes += keilRegisters[FUNC_KEIL_LAYOUT (funcType)[nargs]].width;
+        }
+      if (nargs > 3 || nbytes > 8 || (nargs < 3 && FUNC_KEIL_LAYOUT (funcType)[nargs+1]))
+        werror (E_C51_INTERFACE, "__keil_regs requires one group per argument, up to eight bytes");
+    }
   /* addDecl can visit the function before its return specifier is merged. */
   if (FUNC_CARRY_ZERO (funcType) && funcType->next && (!IS_SPEC (funcType->next) || SPEC_NOUN (funcType->next)) &&
       (!FUNC_ISKEIL (funcType) || !IS_INTEGRAL (funcType->next) ||
@@ -3789,6 +3845,14 @@ dbuf_printTypeChain (sym_link * start, struct dbuf_s *dbuf)
                 dbuf_append_str (dbuf, " __cosmic");
               if (FUNC_ISKEIL (type))
                 dbuf_append_str (dbuf, " __keil");
+              if (FUNC_KEIL_RESULT (type))
+                {
+                  int i;
+                  dbuf_append_str (dbuf, " __keil_regs(");
+                  for (i = 0; i < 4 && FUNC_KEIL_LAYOUT (type)[i]; i++)
+                    dbuf_printf (dbuf, "%s%s", i ? "," : "", keilRegisters[FUNC_KEIL_LAYOUT (type)[i]].name);
+                  dbuf_append_str (dbuf, ")");
+                }
               if (FUNC_KEIL_SPACE (type))
                 {
                   dbuf_printf (dbuf, " __keil_params(%s,0x%04x,%u",

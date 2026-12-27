@@ -53,6 +53,7 @@ static struct
   int stackExtend;
   int dataExtend;
   bitVect *allBitregs;          /* all bit registers */
+  unsigned liveRegs;             /* dedicated volatile register arguments */
   bitVect *allBankregs;         /* all bank registers */
 }
 _G;
@@ -2080,7 +2081,7 @@ freeAllRegs ()
   int i;
 
   for (i = 0; i < mcs51_nRegs; i++)
-    regs8051[i].isFree = 1;
+    regs8051[i].isFree = !(_G.liveRegs & (1u << i));
 }
 
 /*-----------------------------------------------------------------*/
@@ -3459,6 +3460,15 @@ mcs51_assignRegisters (ebbIndex * ebbi)
     {
       mcs51_nRegs = 8;
     }
+  _G.liveRegs = 0;
+  if (currFunc && FUNC_KEIL_RESULT (currFunc->type))
+    {
+      value *arg;
+      for (arg = FUNC_ARGS (currFunc->type); arg; arg = arg->next)
+        if (arg->sym && arg->sym->keil_live)
+          _G.liveRegs |= 1u << (R0_IDX - arg->sym->keil_live);
+      freeAllRegs ();
+    }
   _G.allBitregs = findAllBitregs ();
   _G.allBankregs = findAllBankregs ();
 
@@ -3550,6 +3560,7 @@ mcs51_assignRegisters (ebbIndex * ebbi)
   setToNull ((void *) &_G.stackSpil);
   setToNull ((void *) &_G.spiltSet);
   /* mark all registers as free */
+  _G.liveRegs = 0;
   freeAllRegs ();
 
   return;

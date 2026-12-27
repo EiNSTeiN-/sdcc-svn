@@ -77,6 +77,7 @@ static char *_mcs51_keywords[] =
   "idata",
   "interrupt",
   "keil",
+  "keil_regs",
   "keil_params",
   "keil_reverse",
   "keil_nohome",
@@ -138,6 +139,22 @@ _mcs51_regparm (sym_link * l, bool reentrant)
         {
           werror (E_C51_INTERFACE, "unsupported __keil argument type");
           return 0;
+        }
+      if (FUNC_KEIL_RESULT (regParmFuncType))
+        {
+          unsigned group = regParmFlg < 3 ? FUNC_KEIL_LAYOUT (regParmFuncType)[regParmFlg + 1] : 0;
+          if (keilRegisters[group].width != size)
+            {
+              werror (E_C51_INTERFACE, "__keil_regs argument does not match its register group");
+              return 0;
+            }
+          for (i = 0; i < size; i++)
+            mask |= 1u << keilRegisters[group].reg[i];
+          if (c51ParmMask & mask)
+            werror (E_C51_INTERFACE, "overlapping __keil_regs input registers");
+          c51ParmMask |= mask;
+          regParmFlg++;
+          return C51_NAMED_BASE + group;
         }
       if (FUNC_KEIL_SPACE (regParmFuncType) && regParmFlg >= FUNC_KEIL_REGS (regParmFuncType))
         return 0;

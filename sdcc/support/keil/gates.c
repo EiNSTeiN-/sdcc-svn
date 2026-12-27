@@ -29,5 +29,6 @@ uint8_t exercise(uint8_t x) __keil
     return increment(done(result));
 }
 
+uint8_t gated(uint8_t x) __keil { return acc_gate(x); }
 void stop(void) {}
 void main(void) { stop(); }
