@@ -29,6 +29,16 @@ uint8_t mix(uint8_t n) __keil
     return combine(6, n, 0);
 }
 
+uint8_t forwarded(byte_ptr p) __keil
+{
+    return read_at(p);
+}
+
+uint8_t swapped(uint8_t a, uint8_t b) __keil
+{
+    return merge(b, a);
+}
+
 uint8_t preset(void) __keil
 {
     return combine(3, 9, 0);

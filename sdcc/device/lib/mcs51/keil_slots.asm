@@ -77,8 +77,8 @@ __keil_gptrputbyte::
 	mov	b,r3
 	ljmp	__gptrput
 
-; Read through the live triple with a byte displacement in DPTR.
-__keil_gptrgetoff::
+; Effective address of the live triple plus a byte displacement in DPTR.
+offset_addr:
 	mov	a,dpl
 	add	a,r1
 	mov	dpl,a
@@ -86,7 +86,61 @@ __keil_gptrgetoff::
 	addc	a,r2
 	mov	dph,a
 	mov	b,r3
+	ret
+
+; Read or write a byte with a displacement. Preserve the triple.
+__keil_gptrgetoff::
+	lcall	offset_addr
 	ljmp	__gptrget
+
+__keil_gptrputoff::
+	push	acc
+	lcall	offset_addr
+	pop	acc
+	ljmp	__gptrput
+
+; Four-byte values travel in R4 through R7, high first. The offset
+; forms leave the base triple available for a later field reference.
+__keil_gptrgetlongoff::
+	lcall	offset_addr
+	sjmp	read_long
+__keil_gptrgetlong::
+	mov	dpl,r1
+	mov	dph,r2
+	mov	b,r3
+read_long:
+	lcall	__gptrget
+	mov	r4,a
+	inc	dptr
+	lcall	__gptrget
+	mov	r5,a
+	inc	dptr
+	lcall	__gptrget
+	mov	r6,a
+	inc	dptr
+	lcall	__gptrget
+	mov	r7,a
+	ret
+
+__keil_gptrputlongoff::
+	lcall	offset_addr
+	sjmp	write_long
+__keil_gptrputlong::
+	mov	dpl,r1
+	mov	dph,r2
+	mov	b,r3
+write_long:
+	mov	a,r4
+	lcall	__gptrput
+	inc	dptr
+	mov	a,r5
+	lcall	__gptrput
+	inc	dptr
+	mov	a,r6
+	lcall	__gptrput
+	inc	dptr
+	mov	a,r7
+	ljmp	__gptrput
 
 ; Read a high-first word through R3:R2:R1. Return the two bytes in A:B.
 __keil_gptrgetword::

@@ -39,8 +39,11 @@ def dump(output, address, size):
 
 
 def simulate(cwd, simulator, commands):
+    # A long command stream on stdin can interleave the console's input
+    # echo with the first memory dump. Read the whole batch from a file.
+    (cwd / "steps.cmd").write_text("\n".join(commands) + "\n")
     return run(cwd, simulator, "-t", "C52", "-q", "-b", "-c", "-", "app.ihx",
-               commands="\n".join([*commands, "quit", ""]))
+               commands='exec "steps.cmd"\nquit\n')
 
 
 def trace(cwd, simulator, addr):
@@ -173,9 +176,14 @@ def check_registers(cwd, cc, simulator, flags, mode, helpers=False):
             "from_acc": bytes.fromhex("90 00 0c 12") + address("sample_status") + b"\xff\x22",
             "preset": bytes.fromhex("e4 fb 7d 09 7f 03 02") + address("combine"),
             "start_step": b"\xe4\xff" + page_jump,
+            "forwarded": b"\x02" + address("read_at"),
         }
         if helpers:
             entries["flags"] = bytes.fromhex("90 00 05 12") + address("_keil_gptrgetoff") + b"\xff\x22"
+            if order == "big":
+                entries["read_serial"] = bytes.fromhex("90 00 04 02") + address("_keil_gptrgetlongoff")
+                entries["publish_serial"] = (bytes.fromhex("90 00 04 12") + address("_keil_gptrputlongoff")
+                                             + bytes.fromhex("90 00 03 74 01 02") + address("_keil_gptrputoff"))
         out = simulate(cwd, simulator, [f"dump /h rom {addr[k]} {addr[k]+len(v)-1} {len(v)}"
                                         for k, v in entries.items()])
         for name, body in entries.items():
@@ -185,7 +193,11 @@ def check_registers(cwd, cc, simulator, flags, mode, helpers=False):
         if not slots.startswith("XH3") or not (cwd / "slots.sym").exists():
             raise AssertionError("missing ASxxxx slot object or symbols")
         needed = {"__keil_gptrload", "__keil_gptrstore", "__keil_gptrgetoff", "__keil_gptrpost",
-                  "__keil_gptrputbyte", "__keil_gptrputword" if order == "big" else "__gptrput"}
+                  "__keil_gptrputbyte", "__keil_gptrputoff",
+                  "__keil_gptrputword" if order == "big" else "__gptrput"}
+        if order == "big":
+            needed |= {"__keil_gptrgetlong", "__keil_gptrgetlongoff",
+                       "__keil_gptrputlong", "__keil_gptrputlongoff"}
         imports = set(re.findall(r"^S (\w+) Ref", slots, re.M))
         expect(imports, needed | {"_arm"}, "slot helper imports")
         if "--no-peep" not in flags:
@@ -214,7 +226,7 @@ def check_registers(cwd, cc, simulator, flags, mode, helpers=False):
             f"set mem xram 0x4671 {product if product is not None else 3} 0",
             f"set mem xram 0x4680 {target[0]} {target[1]}",
             "set mem xram 0x4684 " + " ".join(map(str, word.to_bytes(2, order))),
-            "set mem xram 0x4402 0x46 0x3b",
+            "set mem xram 0x4402 0x46 0x3b 0x14 0xd5",
             "set mem xram 0x4710 0x7e 0x13 0x65 0x79",
             "set mem xram 0x47fe 0x01 0x43 0xff",
             "set mem iram 0x24 0x80 0",
@@ -232,7 +244,7 @@ def check_registers(cwd, cc, simulator, flags, mode, helpers=False):
         if name == "publish":
             commands.append("dump /h iram 0x25 0x25 1")
         if helpers and bank == 2 and name in ("publish", "advance_slot", "route", "publish_flags",
-                                              "count", "update", "call_reader"):
+                                              "count", "update", "call_reader", "read_serial", "publish_serial"):
             reads = [("read", a) for a in range(0x4710, 0x4713)]
             stores = [("write", a) for a in range(0x47fe, 0x4801)]
             events = {
@@ -243,6 +255,8 @@ def check_registers(cwd, cc, simulator, flags, mode, helpers=False):
                 "publish_flags": [("write", a) for a in range(0x47f0, 0x47f3)] + [("read", 0x4403)],
                 "count": [("read", 0x4402), ("read", 0x4403)],
                 "update": [("write", 0x4402), ("write", 0x4403)],
+                "read_serial": [("read", a) for a in range(0x4402, 0x4406)],
+                "publish_serial": [("write", a) for a in (0x4402, 0x4403, 0x4404, 0x4405, 0x4401)],
                 "call_reader": [("read", 0x4680), ("read", 0x4681), ("read", 0x4402)],
             }
             check_events(cwd, simulator, start, stop, events[name], setup=setup)
@@ -311,6 +325,8 @@ def check_registers(cwd, cc, simulator, flags, mode, helpers=False):
         invoke("call_reader", ptr, {7: 0x46})
         invoke("invoke", result={7: 0xe5})
         invoke("mix", {7: 0xef}, {7: 0xf5})
+        invoke("forwarded", {3: 1, 2: 0x44, 1: 2}, {7: 0x46})
+        invoke("swapped", {7: 0x85, 5: 0x66}, {7: 0xe5})
         invoke("preset", result={7: 12})
         invoke("start_step", result={7: 5})
         invoke("from_acc", result={7: 0xa9})
@@ -336,6 +352,14 @@ def check_registers(cwd, cc, simulator, flags, mode, helpers=False):
             invoke("set_flags", {**ptr, 5: 0x92}, writes={0x4403: b"\x92"})
             invoke("set_byte", {**ptr, 7: 0x7a}, writes={0x43fe: b"\x7a"})
             invoke("write_word", {**ptr, 4: 0xa5, 5: 0x0e}, writes={0x43fe: (0xa50e).to_bytes(2, order)})
+            if order == "big":
+                field = {3: 1, 2: 0x44, 1: 2}
+                value = {4: 0x46, 5: 0x3b, 6: 0x14, 7: 0xd5}
+                new = {4: 0x8c, 5: 0x61, 6: 0xed, 7: 0x39}
+                invoke("read_serial", ptr, {**ptr, **value})
+                invoke("read_long", field, {**field, **value})
+                invoke("publish_serial", {**ptr, **new}, ptr, writes={0x4401: bytes.fromhex("01 8c 61 ed 39")})
+                invoke("write_long", {**field, **new}, field, writes={0x4402: bytes.fromhex("8c 61 ed 39")})
             for n in (1, 0x1289):
                 invoke("_keil_gptrpost", result={3: 0x7e, 2: 0xff, 1: 0xff, 0: n >> 8},
                        word=n, cy=1, writes={0x47fe: b"\x7e" + (n-1).to_bytes(2, "big")})
@@ -343,10 +367,7 @@ def check_registers(cwd, cc, simulator, flags, mode, helpers=False):
     invoke("bridge")
 
     # Batch calls to avoid starting a simulator for each independent check.
-    # An exec file also prevents console input echo splitting a memory dump.
-    script = cwd / "registers.cmd"
-    script.write_text("\n".join(cmd for steps, _ in checks for cmd in steps) + "\n")
-    output = simulate(cwd, simulator, ['exec "registers.cmd"'])
+    output = simulate(cwd, simulator, [cmd for steps, _ in checks for cmd in steps])
     chunks = re.split(rf"(?m)^Stop at 0x0*{addr['stop']:x}: .*Breakpoint", output)[1:]
     if len(chunks) != len(checks):
         raise AssertionError(f"Expected {len(checks)} returns, observed {len(chunks)}\n{output[-800:]}")

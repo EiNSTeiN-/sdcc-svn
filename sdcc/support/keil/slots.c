@@ -100,3 +100,34 @@ void write_word(volatile uint16_t *p, uint16_t n) __keil
 {
     *p = n;
 }
+
+#ifdef __SDCC_KEIL_DATA
+typedef struct {
+    uint8_t header[2];
+    struct {
+        uint8_t type, ready;
+        uint32_t serial;
+    } item;
+} event_record;
+
+uint32_t read_serial(const volatile event_record *p) __keil
+{
+    return p->item.serial;
+}
+
+void publish_serial(uint32_t n, volatile event_record *p) __keil
+{
+    p->item.serial = n;
+    p->item.ready = 1;
+}
+
+uint32_t read_long(const volatile uint32_t *p) __keil
+{
+    return *p;
+}
+
+void write_long(uint32_t n, volatile uint32_t *p) __keil
+{
+    *p = n;
+}
+#endif

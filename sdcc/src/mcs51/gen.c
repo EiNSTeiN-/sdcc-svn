@@ -12481,6 +12481,55 @@ c51ReturnOf (iCode *ic, operand *op)
   return ic && ic->op == RETURN && IC_LEFT (ic) && isOperandEqual (IC_LEFT (ic), op);
 }
 
+/* A forwarding wrapper needs only the permutation from incoming to
+   outgoing ABI registers. Bypass local allocation when the entire body
+   consists of parameter receives, sends, a direct call and its return.
+   The ordinary sender installs any literals after the parallel moves. */
+static bool
+c51ForwardArgs (iCode *first)
+{
+  iCode *send, *call, *end;
+  int reg[8] = {0};
+
+  if (first->prev && first->prev->op == RECEIVE)
+    return FALSE;
+  for (send = first; send && send->op == RECEIVE; send = send->next)
+    if (!c51InRegisters (IC_RESULT (send)))
+      return FALSE;
+  if (!send || send->op != SEND)
+    return FALSE;
+  for (call = send; call && call->op == SEND; call = call->next)
+    {
+      iCode *src;
+      int i;
+      if (call->argreg < C51_ARG_BASE)
+        return FALSE;
+      if (isOperandLiteral (IC_LEFT (call)))
+        continue;
+      for (src = first; src != send; src = src->next)
+        if (isOperandEqual (IC_LEFT (call), IC_RESULT (src)))
+          break;
+      if (src == send || operandSize (IC_LEFT (call)) != operandSize (IC_RESULT (src)))
+        return FALSE;
+      for (i = 0; i < operandSize (IC_LEFT (call)); i++)
+        reg[C51_REG (call->argreg - C51_ARG_BASE, i)] = 1 + C51_REG (src->argreg - C51_ARG_BASE, i);
+    }
+  if (!call || call->op != CALL || !FUNC_ISKEIL (operandType (IC_LEFT (call))) || call->parmBytes)
+    return FALSE;
+  end = call->next;
+  if (c51ReturnOf (end, IC_RESULT (call)))
+    end = end->next;
+  if (!end || end->op != LABEL || IC_LABEL (end) != returnLabel)
+    return FALSE;
+  c51MoveRegs (reg);
+  for (; first != send; first = first->next)
+    first->generated = 1;
+  for (; send != call; send = send->next)
+    if (!isOperandLiteral (IC_LEFT (send)))
+      send->generated = 1;
+  return TRUE;
+}
+
 static const char *
 c51AccumulatorOp (int op)
 {
@@ -12734,6 +12783,132 @@ c51SlotEntry (iCode *ic)
   return TRUE;
 }
 
+/* Fold only constant, single-use calculations of a field address. */
+static iCode *
+c51FieldAddress (iCode *ic, operand **address, unsigned *displacement)
+{
+  operand *ptr = *address;
+  unsigned offset = 0;
+  while (ic && (ic->op == '+' || ic->op == '-') && isOperandEqual (IC_LEFT (ic), ptr) &&
+         IS_OP_LITERAL (IC_RIGHT (ic)))
+    {
+      unsigned step = (unsigned)operandLitValueUll (IC_RIGHT (ic));
+      ptr = IC_RESULT (ic);
+      if (!IS_ITEMP (ptr) || !c51Generic (ptr) || bitVectnBitsOn (OP_USES (ptr)) != 1)
+        return NULL;
+      offset = (offset + (ic->op == '+' ? step : -step)) & 0xffff;
+      ic = ic->next;
+    }
+  *address = ptr;
+  *displacement = offset;
+  return ic;
+}
+
+/* Several fields may share a subobject address. Trace each constant
+   displacement back through the definitions in this straight-line body. */
+static bool
+c51StoreOffset (iCode *store, operand *base, unsigned *offset)
+{
+  iCode *ic;
+  operand *ptr = IC_RESULT (store);
+  *offset = 0;
+  for (ic = store->prev; ic && ic->op != RECEIVE; ic = ic->prev)
+    if ((ic->op == '+' || ic->op == '-') && isOperandEqual (ptr, IC_RESULT (ic)))
+      {
+        unsigned step = (unsigned)operandLitValueUll (IC_RIGHT (ic));
+        *offset = (*offset + (ic->op == '+' ? step : -step)) & 0xffff;
+        ptr = IC_LEFT (ic);
+      }
+  return isOperandEqual (ptr, base);
+}
+
+/* A sequence of stores through one received generic pointer can reuse
+   its R3:R2:R1 base. The byte and long offset primitives preserve that
+   triple. Take at most one incoming scalar, followed by literal byte
+   stores. Inspect the entire function before discarding any spill slots.
+   This includes stores to separate volatile fields in source order. */
+static bool
+c51WriteFields (iCode *first, bool emit)
+{
+  iCode *ic = first, *param = NULL;
+  operand *base;
+  unsigned writes = 0;
+
+  if (!ic || ic->op != RECEIVE)
+    return FALSE;
+  if (ic->argreg != C51_ARG_BASE + 1)
+    {
+      param = ic;
+      ic = ic->next;
+    }
+  if (!ic || ic->op != RECEIVE || ic->argreg != C51_ARG_BASE + 1)
+    return FALSE;
+  base = IC_RESULT (ic);
+  if (!IS_ITEMP (base) || !c51Generic (base))
+    return FALSE;
+  ic = ic->next;
+  if (!param && ic && ic->op == RECEIVE)
+    {
+      param = ic;
+      ic = ic->next;
+    }
+  if (param && (!IS_ITEMP (IC_RESULT (param)) || bitVectnBitsOn (OP_USES (IC_RESULT (param))) != 1))
+    return FALSE;
+
+  while (ic && ic->op != LABEL)
+    {
+      unsigned offset;
+      int size;
+      operand *ptr, *value;
+      bool fromReg = !writes && param;
+      if (ic->op == '+' || ic->op == '-')
+        {
+          ptr = IC_RESULT (ic);
+          if (!IS_ITEMP (ptr) || !c51Generic (ptr) || !IS_OP_LITERAL (IC_RIGHT (ic)) ||
+              !IS_ITEMP (IC_LEFT (ic)) || !c51Generic (IC_LEFT (ic)) ||
+              bitVectnBitsOn (OP_DEFS (ptr)) != 1)
+            return FALSE;
+          ic = ic->next;
+          continue;
+        }
+      if (!POINTER_SET (ic) || !c51Generic (IC_RESULT (ic)) || !c51StoreOffset (ic, base, &offset))
+        return FALSE;
+      ptr = IC_RESULT (ic);
+      if (IS_BITFIELD (operandType (ptr)->next))
+        return FALSE;
+      value = IC_RIGHT (ic);
+      size = operandSize (value);
+      if (!IS_INTEGRAL (operandType (value)) || size != getSize (operandType (ptr)->next) ||
+          (size != 1 && !(options.keil_data && size == 4 && fromReg)) ||
+          (fromReg ? !isOperandEqual (value, IC_RESULT (param)) : !IS_OP_LITERAL (value)))
+        return FALSE;
+      if (emit)
+        {
+          if (offset)
+            emitcode ("mov", "dptr,#0x%04x", offset);
+          if (size == 1)
+            {
+              if (fromReg)
+                emitcode ("mov", "a,r%d", param->argreg - C51_ARG_BASE);
+              else
+                emitcode ("mov", "a,#0x%02x", (unsigned)operandLitValueUll (value) & 255);
+              emitcode ("lcall", offset ? "__keil_gptrputoff" : "__keil_gptrputbyte");
+            }
+          else
+            emitcode ("lcall", offset ? "__keil_gptrputlongoff" : "__keil_gptrputlong");
+        }
+      writes++;
+      ic = ic->next;
+    }
+  if (!writes || !ic ||
+      IC_LABEL (ic) != returnLabel || !ic->next || ic->next->op != ENDFUNCTION)
+    return FALSE;
+  if (emit)
+    for (; first != ic; first = first->next)
+      first->generated = 1;
+  return TRUE;
+}
+
 /* Follow the typed address calculation through constant field offsets.
    The register pointer must be the only live input except for the value
    of a setter. A preceding publication uses the same live triple. */
@@ -12769,16 +12944,7 @@ c51FieldAccess (iCode *first)
     }
   if (bitVectnBitsOn (OP_USES (ptr)) != (store ? 2 : 1))
     return FALSE;
-  while (ic && (ic->op == '+' || ic->op == '-') && isOperandEqual (IC_LEFT (ic), ptr) &&
-         IS_OP_LITERAL (IC_RIGHT (ic)))
-    {
-      unsigned step = (unsigned)operandLitValueUll (IC_RIGHT (ic));
-      ptr = IC_RESULT (ic);
-      if (!IS_ITEMP (ptr) || !c51Generic (ptr) || bitVectnBitsOn (OP_USES (ptr)) != 1)
-        return FALSE;
-      offset = (offset + (ic->op == '+' ? step : -step)) & 0xffff;
-      ic = ic->next;
-    }
+  ic = c51FieldAddress (ic, &ptr, &offset);
   if (!ic || !ic->next || IS_BITFIELD (operandType (ptr)->next))
     return FALSE;
   end = ic->next;
@@ -12811,8 +12977,8 @@ c51FieldAccess (iCode *first)
         return FALSE;
     }
   size = operandSize (value);
-  if (!IS_INTEGRAL (operandType (value)) || (size != 1 && !(size == 2 && options.keil_data)) ||
-      size != getSize (operandType (ptr)->next))
+  if (!IS_INTEGRAL (operandType (value)) || size != getSize (operandType (ptr)->next) ||
+      !(size == 1 || (options.keil_data && (size == 2 || (!put && size == 4)))))
     return FALSE;
 
   if (store)
@@ -12820,10 +12986,23 @@ c51FieldAccess (iCode *first)
       rtrackLoadDptrWithSym (OP_SYMBOL (IC_RESULT (store))->rname);
       emitcode ("lcall", "__keil_gptrstore");
     }
-  if (offset && !put && size == 1)
+  if (size == 4)
     {
-      emitcode ("mov", "dptr,#0x%04x", offset);
-      emitcode ("lcall", "__keil_gptrgetoff");
+      if (offset)
+        emitcode ("mov", "dptr,#0x%04x", offset);
+      emitcode ("lcall", offset ? "__keil_gptrgetlongoff" : "__keil_gptrgetlong");
+    }
+  else if (size == 1)
+    {
+      if (offset)
+        emitcode ("mov", "dptr,#0x%04x", offset);
+      if (put)
+        {
+          emitcode ("mov", "a,r%d", put->argreg - C51_ARG_BASE);
+          emitcode ("lcall", offset ? "__keil_gptrputoff" : "__keil_gptrputbyte");
+        }
+      else
+        emitcode ("lcall", offset ? "__keil_gptrgetoff" : "__keil_gptrgetbyte");
     }
   else
     {
@@ -12839,19 +13018,19 @@ c51FieldAccess (iCode *first)
       if (put)
         {
           int lsb = put->argreg - C51_ARG_BASE;
-          emitcode ("mov", "a,r%d", lsb - size + 1);
-          if (size == 2)
-            emitcode ("mov", "b,r%d", lsb);
-          emitcode ("lcall", size == 1 ? "__keil_gptrputbyte" : "__keil_gptrputword");
+          emitcode ("mov", "a,r%d", lsb - 1);
+          emitcode ("mov", "b,r%d", lsb);
+          emitcode ("lcall", "__keil_gptrputword");
         }
       else
-        emitcode ("lcall", size == 1 ? "__keil_gptrgetbyte" : "__keil_gptrgetword");
+        emitcode ("lcall", "__keil_gptrgetword");
     }
   if (!put)
     {
       if (mask)
         emitcode (c51AccumulatorOp (mask->op), "a,#0x%02x", (unsigned)operandLitValueUll (IC_RIGHT (mask)) & 255);
-      emitcode ("mov", "r%d,a", 8 - size);
+      if (size != 4)
+        emitcode ("mov", "r%d,a", 8 - size);
       if (size == 2)
         emitcode ("mov", "r7,b");
       genRet (end, NULL);
@@ -12933,6 +13112,7 @@ gen51Code (iCode * lic)
 {
   iCode *ic;
   int cln = 0;
+  int c51SavedStack = 0;
 #ifdef _DEBUG
   int cseq = 0;
 #endif
@@ -13013,7 +13193,7 @@ gen51Code (iCode * lic)
         continue;
 
       if (ic->op == RECEIVE && currFunc && FUNC_ISKEIL (currFunc->type) &&
-          !options.nopeep && c51ByteExpression (ic))
+          !options.nopeep && (c51ForwardArgs (ic) || c51ByteExpression (ic)))
         continue;
 
       if (options.keil_helpers && currFunc && FUNC_ISKEIL (currFunc->type))
@@ -13087,11 +13267,24 @@ gen51Code (iCode * lic)
           break;
 
         case FUNCTION:
-          genFunction (ic);
+          if (options.keil_helpers && currFunc && FUNC_ISKEIL (currFunc->type) &&
+              !options.debug && !IFFUNC_ISNAKED (currFunc->type) && c51WriteFields (ic->next, FALSE))
+            {
+              /* Every use of the parameters has been accounted for. The
+                 selected stores need no materialized local or spill. */
+              c51SavedStack = currFunc->stack;
+              currFunc->stack = 0;
+              genFunction (ic);
+              c51WriteFields (ic->next, TRUE);
+            }
+          else
+            genFunction (ic);
           break;
 
         case ENDFUNCTION:
           genEndFunction (ic);
+          if (c51SavedStack)
+            currFunc->stack = c51SavedStack;
           break;
 
         case RETURN:

@@ -281,6 +281,14 @@ _start_step:
 
 With optimization, `merge` above uses ACC and the two incoming byte registers, leaving R6 intact. The compiler can accumulate a single-use chain of byte additions, ANDs, ORs and XORs. A direct tail call with matching C51 results can pass the result straight to the caller. `__acall` allows `AJMP` in that position with the same page check. For a long tail call, `return combine(3, 9, 0);` loads zero into R3 via ACC, 9 into R5 and 3 into R7, then jumps with `LJMP`. Live arguments move before the literal loads.
 
+```c
+extern uint8_t read_at(byte_ptr p) __keil;
+uint8_t forwarded(byte_ptr p) __keil { return read_at(p); }
+uint8_t swapped(uint8_t a, uint8_t b) __keil { return merge(b, a); }
+```
+
+For matching direct calls the optimizer forwards the incoming register values without allocating a second copy. `forwarded` consists of just `LJMP _read_at`, preserving the original triple. `swapped` can use `MOV A,R5`, `XCH A,R7` and `MOV R5,A` before the jump. The exchange works in every PSW bank.
+
 ## C51 register helpers for typed pointers
 
 Add `--keil-helpers` to select short calls to the register primitives in [keil_slots.asm](sdcc/device/lib/mcs51/keil_slots.asm). This option defines `__SDCC_KEIL_HELPERS` and implies `--keil-generic-pointers`. Combine it with `--keil-data` for high-first words. It selects the same libraries and object layout marker as the corresponding data option. The compiler selects the calls inside `__keil` functions. Ordinary SDCC code generation handles expressions outside the matched forms.
@@ -402,6 +410,48 @@ With both `--keil-data` and `--keil-helpers`, the earlier `count` and `update` u
     ljmp __keil_gptrputword
 ```
 
+### Four-byte fields and ordered publication
+
+With `--keil-data --keil-helpers`, the following declarations describe a value at offset four and a flag at offset three. Put the four-byte argument first so it occupies R4 through R7 and leaves R3, R2 and R1 for the pointer.
+
+```c
+typedef struct {
+    uint8_t header[2];
+    struct {
+        uint8_t type, ready;
+        uint32_t serial;
+    } item;
+} event_record;
+
+uint32_t read_serial(const volatile event_record *p) __keil
+{
+    return p->item.serial;
+}
+
+void publish_serial(uint32_t n, volatile event_record *p) __keil
+{
+    p->item.serial = n;
+    p->item.ready = 1;
+}
+```
+
+The getter uses the C51 return registers directly. The setter keeps the base pointer available across both writes. Its optimized body takes 14 bytes, including the final jump.
+
+```asm
+_read_serial:
+    mov  dptr,#4
+    ljmp __keil_gptrgetlongoff
+
+_publish_serial:
+    mov  dptr,#4
+    lcall __keil_gptrputlongoff
+    mov  dptr,#3
+    mov  a,#1
+    ljmp __keil_gptrputoff
+```
+
+For a base at XDATA 43feh and a serial of 8c61ed39h, the test observes writes of `8c 61 ed 39` at 4402h through 4405h, followed by `01` at 4401h. The compiler folds a shared subobject address into each displacement. It can select this sequence when the body consists solely of field stores through the same received pointer, with up to one incoming byte or four-byte integer followed by constant byte stores. The library reads and writes the four bytes in address order. The no-offset forms `return *p;` and `*p = n;` use `__keil_gptrgetlong` and `__keil_gptrputlong`.
+
 ### Post-update and helper contracts
 
 ```c
@@ -418,12 +468,15 @@ The ASxxxx symbols below are exact. The installed libraries supply implementatio
 | `__keil_gptrload` | DPTR points to XDATA slot | R3, R2, R1 receive selector, high and low. ACC holds low. DPTR advances two |
 | `__keil_gptrstore` | DPTR points to XDATA slot, R3, R2, R1 supply value | Writes in slot order, preserves triple, ACC holds low. DPTR advances two |
 | `__keil_gptrgetoff` | R3, R2, R1 and unsigned byte displacement in DPTR | ACC receives byte. DPTR holds effective address, B holds selector, arithmetic flags change |
+| `__keil_gptrputoff` | R3, R2, R1, displacement in DPTR, byte in ACC | ACC holds byte. DPTR holds effective address, B holds selector, arithmetic flags change |
+| `__keil_gptrgetlong` / `__keil_gptrgetlongoff` | R3, R2, R1, displacement in DPTR for the offset form | R4 through R7 receive the value high first. DPTR points to the fourth byte, ACC holds low, B holds selector |
+| `__keil_gptrputlong` / `__keil_gptrputlongoff` | R3, R2, R1, high through low in R4 through R7, displacement in DPTR for the offset form | Four bytes written in order. DPTR points to the fourth byte, ACC holds low, B holds selector |
 | `__keil_gptrgetbyte` / `__keil_gptrputbyte` | R3, R2, R1 and ACC for a store | ACC holds byte, DPTR holds address and B holds selector |
 | `__keil_gptrgetword` | R3, R2, R1 | ACC receives high and B low. DPTR advances to second byte |
 | `__keil_gptrputword` | R3, R2, R1 and high in ACC, low in B | High then low written. ACC holds low, B holds selector, DPTR points to second byte |
 | `__keil_gptrpost` | DPTR points to XDATA slot, byte delta high in ACC and low in B | Old triple in R3, R2, R1, delta high in R0, new high in ACC, DPTR on high, B unchanged, flags from final addition |
 
-The library byte and word accesses leave the triple intact. A preceding field calculation can change R2 and R1. The post-update is the explicit exception to increasing-address slot writes. Disable `--keil-helpers` when that sequence is unsuitable for the target.
+The supplied field primitives leave the triple intact. Offset primitives change arithmetic flags. A preceding field calculation can change R2 and R1. The post-update is the explicit exception to increasing-address slot writes. Disable `--keil-helpers` when that sequence is unsuitable for the target.
 
 ## Integration limits
 
