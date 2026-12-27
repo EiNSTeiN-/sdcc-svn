@@ -84,6 +84,8 @@ typedef struct asmop
 }
 asmop;
 
+void c51HomeParameters (symbol *);
+void c51Interfaces (FILE *);
 void gen51Code (iCode *);
 void mcs51_emitDebuggerSymbol (const char *);
 

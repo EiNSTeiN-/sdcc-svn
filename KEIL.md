@@ -19,11 +19,11 @@ Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com
 
 ### TODOs
 
-These six items are open, in priority order. Keep target-specific details in declarations, runtime libraries and linker configuration so callers can use ordinary C. The examples below describe the intended results. The [register interfaces](#register-interfaces) and [integration limits](#integration-limits) describe current support.
+Checked items have executable tests in this branch. Unchecked items remain open. Keep target-specific details in declarations, runtime libraries and linker configuration so callers can use ordinary C. The examples below describe the intended results. The [register interfaces](#register-interfaces) and [integration limits](#integration-limits) describe current support.
 
-- [ ] **1. Support fixed-address parameter blocks.** Describe a function's register arguments, memory space, block address and field offsets once. Use that description to generate both the caller's stores and the callee's entry code. Diagnose conflicting layouts across translation units.
+- [x] **1. [Support fixed-address parameter blocks](#fixed-parameter-blocks).** Describe a function's register arguments, memory space, block address and field offsets once. Use that description to generate both the caller's stores and the callee's entry code. Diagnose conflicting layouts across translation units.
 
-  **Done when** a separately compiled caller can write `send(&request, payload, length, done)` without staging arguments by hand. In a ten-byte XDATA test block, the caller stores the second generic pointer at offset 3, a high-first length at 6 and a two-byte CODE callback at 8. Verify that the first pointer arrives in R3:R2:R1, the callee saves it at offset 0 and the caller reads the result from carry.
+  **Verified** in the [separate caller](sdcc/support/keil/submit.c) and [callee](sdcc/support/keil/blocks.c). The caller can write `send(&request, payload, length, done)` without staging arguments by hand. In a ten-byte XDATA test block, the caller stores the second generic pointer at offset 3, a high-first length at 6 and a two-byte CODE callback at 8. The first pointer arrives in R3:R2:R1, the callee saves it at offset 0 and the caller reads the result from carry.
 
 - [ ] **2. Link calls and callbacks across code banks.** Describe the target's flash window, bank selector and common CODE region. Let the linker bind an existing bank-switch routine or emit one for a function. Resolve direct calls and stored function pointers through the appropriate entry.
 
@@ -47,7 +47,7 @@ These six items are open, in priority order. Keep target-specific details in dec
 
 ## Building and testing
 
-Run these commands from the repository root. Use an installed SDCC 4.2.0 r13081 prefix with `bin` and `share/sdcc`, the matching `s51` simulator, Python 3, GNU Make, GCC/G++, Boost headers, Flex, Bison, M4 and awk. Use a new destination. The build reuses the reference preprocessor, assembler, linker, archive tools, headers and stock libraries. It compiles a separate MCS-51 compiler and both sets of compatibility libraries.
+Run these commands from the repository root. Use an installed SDCC 4.2.0 r13081 prefix with `bin` and `share/sdcc`, the matching `s51` simulator, Python 3, GNU Make, GCC/G++, Boost headers, Flex, Bison, M4 and awk. Use a new destination. The build reuses the reference preprocessor, archive tools, headers and stock libraries. It builds the MCS-51 compiler, assembler, linker and both sets of compatibility libraries. Keep the installed tools together.
 
 ```sh
 stock=/usr
@@ -209,7 +209,37 @@ For `count(&current)`, the caller supplies 01h, 43h and feh in active R3, R2 and
 | Generic pointer, tag first | R3, R2, R1 | R3, R2, R1 | R3, R2, R1 | R3, R2, R1 |
 | `__bit` | Unsupported | Unsupported | Unsupported | Carry |
 
-Register slots must be disjoint. Error 272 rejects overlaps, arguments requiring memory slots, variadic functions, banked calls and other unsupported signatures. This subset leaves existing parameter blocks and nonstandard helper interfaces explicit. Treat ACC, B, DPTR, arithmetic flags and the active bank as caller-save. The compiler uses register-relative moves and can save live registers on the internal stack. Inactive banks must remain untouched. Inline assembly, other compilers' libraries, unmarked functions and special interrupts need their own bank checks. Cross-unit calls still require matching prototypes. The linker checks data modes but cannot verify function declarations.
+Register slots must be disjoint. With plain `__keil`, error 272 rejects overlapping registers, memory arguments, variadic functions, SDCC `__banked` calls and other unsupported signatures. Treat ACC, B, DPTR, arithmetic flags and the active bank as caller-save. The compiler uses register-relative moves and can save live registers on the internal stack. Inactive banks must remain untouched. Inline assembly, other compilers' libraries, unmarked functions and special interrupts need their own bank checks. Cross-unit calls still require matching prototypes. The linker checks data modes and the extended interfaces below. Ordinary prototypes still require a shared header.
+
+### Fixed parameter blocks
+
+Use `--keil-data` and put the block declaration in a shared header. The short form selects XDATA and one register argument. The full form `__keil_params(__xdata, 0x52fb, 1)` is equivalent. It also accepts `__data` or `__idata` and a register prefix length from zero to three. The normal C51 register restrictions apply within the prefix. Every argument has a slot, including the ones that arrive in registers. Offsets are the sum of preceding argument sizes, with no padding.
+
+```c
+typedef void (*callback)(uint8_t) __keil;
+__bit send(uint8_t *request, uint8_t *payload, uint16_t length, callback done)
+    __keil __keil_params(0x52fb);
+
+__xdata __at(0x4732) uint8_t request;
+__xdata __at(0x41ab) uint8_t payload;
+extern void completed(uint8_t status) __keil;
+
+__bit submit(void)
+{
+    return send(&request, &payload, 0x24d5, completed);
+}
+```
+
+| Location | Bytes in increasing address order | Written by |
+| --- | --- | --- |
+| 52fbh | 01 47 32 | Callee from R3, R2, R1 |
+| 52feh | 01 41 ab | Caller |
+| 5301h | 24 d5 | Caller |
+| 5303h | High and low bytes of `completed` | Caller |
+
+The caller finishes the stores before `LCALL _send`. The callee starts with `MOV DPTR,#0x52fb`, `MOV A,R3`, `MOVX @DPTR,A` and advances DPTR for R2 and R1. The result is in carry. The same declaration works on a function pointer. `--stack-auto` still places locals on the stack. The argument block has a single instance, so concurrent calls, interrupts and recursion must never reuse it while live. Internal blocks must start at 20h or above, beyond all four register banks.
+
+The assembler keeps versioned `;!C51` records after the XH3 symbol table. The linker reserves the block and compares the address, space, register prefix and argument layout across C modules. A missing or conflicting declaration fails the link. A stock linker reports an undefined `__sdcc_c51_v1`. Assembly imports need separate checks. These records describe the binary interface and do not replace C type checking.
 
 ### Byte and word returns
 

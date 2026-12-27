@@ -3958,6 +3958,9 @@ genFunction (iCode * ic)
   genLine.lineCurr->isLabel = 1;
   _G.currentFunc = sym;
 
+  if (FUNC_KEIL_SPACE (ftype))
+    c51HomeParameters (sym);
+
   if (IFFUNC_ISNAKED (ftype))
     {
       emitcode (";", "naked function: no prologue.");

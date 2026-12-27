@@ -9,6 +9,7 @@
 
 struct set;
 struct value;
+struct sym_link;
 struct eBBlock;
 
 typedef struct memmap
@@ -114,6 +115,7 @@ bool defaultOClass (struct symbol *);
 void allocGlobal (struct symbol *);
 void allocLocal (struct symbol *);
 void allocParms (struct value *, bool smallc);
+void keilParamSlot (struct symbol *, const struct sym_link *, unsigned);
 void deallocParms (struct value *);
 void deallocLocal (struct symbol *);
 int allocVariables (struct symbol *);

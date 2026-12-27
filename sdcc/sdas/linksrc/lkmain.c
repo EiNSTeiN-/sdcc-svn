@@ -330,6 +330,8 @@ main(int argc, char *argv[])
                          * Search libraries for global symbols
                          */
                         search();
+                        if (TARGET_IS_8051)
+                                c51_resolve();
 
                         /* sdas specific */
                         /* use these defaults for parsing the .lk script */
@@ -566,12 +568,18 @@ link_main()
 {
         char c;
 
+        if (TARGET_IS_8051 && pass == 0 && !strncmp(ip, ";!C51 ", 6)) {
+                c51_record(ip + 6);
+                return;
+        }
         if ((c=endline()) == 0) { return; }
         switch (c) {
 
         /* sdld specific */
         case 'O': /* For some important sdcc options */
                 if (is_sdld() && pass == 0) {
+                        if (hp)
+                                hp->h_sdcc = 1;
                         if (NULL == optsdcc) {
                                 optsdcc = strsto(&ip[1]);
                                 optsdcc_module = hp->m_id;

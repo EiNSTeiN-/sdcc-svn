@@ -67,6 +67,21 @@ STACK_DCL(blockNum,int,MAX_NEST_LEVEL*3)
 value *cenum = NULL;        /* current enumeration  type chain*/
 bool uselessDecl = TRUE;
 
+static sym_link *
+keilParams (int space, ast *base, ast *registers)
+{
+  sym_link *attr = newLink (SPECIFIER);
+  unsigned long address = ulFromVal (constExprValue (base, true));
+  unsigned long count = registers ? ulFromVal (constExprValue (registers, true)) : 1;
+
+  if (address > 0xffff || count > 3)
+    werror (E_C51_INTERFACE, "__keil_params requires a 16-bit address and 0 to 3 register arguments");
+  FUNC_KEIL_SPACE (attr) = space;
+  FUNC_KEIL_BASE (attr) = address;
+  FUNC_KEIL_REGS (attr) = count;
+  return attr;
+}
+
 #define YYDEBUG 1
 
 %}
@@ -110,7 +125,7 @@ bool uselessDecl = TRUE;
 %token DUMMY_READ_VOLATILE ENDCRITICAL SWAP INLINE NORETURN RESTRICT SMALLC RAISONANCE IAR COSMIC SDCCCALL PRESERVES_REGS Z88DK_FASTCALL Z88DK_CALLEE ALIGNAS Z88DK_SHORTCALL Z88DK_PARAMS_OFFSET
 %token GENERIC GENERIC_ASSOC_LIST GENERIC_ASSOCIATION
 %token ASM
-%token KEIL ACALL CARRY_ZERO
+%token KEIL ACALL CARRY_ZERO KEIL_PARAMS
 
 %type <yyint> Interrupt_storage
 %type <attr> attribute_specifier_sequence attribute_specifier_sequence_opt attribute_specifier attribute_list attribute
@@ -146,12 +161,19 @@ bool uselessDecl = TRUE;
 %type <ilist> initializer initializer_list
 %type <yyint> unary_operator assignment_operator struct_or_union
 %type <yystr> asm_string_literal
+%type <yyint> keil_space
 
 %start file
 
 %%
 
    /* C2X A.2.1 Expressions */
+
+keil_space
+   : DATA   { $$ = S_DATA; }
+   | IDATA  { $$ = S_IDATA; }
+   | XDATA  { $$ = S_XDATA; }
+   ;
 
 primary_expr
    : identifier      { $$ = newAst_VALUE (symbolVal ($1)); }
@@ -2199,6 +2221,10 @@ function_attributes
    |  KEIL           {  $$ = newLink (SPECIFIER);
                         FUNC_ISKEIL($$) = 1;
                      }
+   |  KEIL_PARAMS '(' constant_expr ')'
+                     { $$ = keilParams (S_XDATA, $3, NULL); }
+   |  KEIL_PARAMS '(' keil_space ',' constant_expr ',' constant_expr ')'
+                     { $$ = keilParams ($3, $5, $7); }
    |  ACALL          {  $$ = newLink (SPECIFIER);
                         FUNC_ACALL($$) = 1;
                      }

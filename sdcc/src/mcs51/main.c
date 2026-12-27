@@ -75,6 +75,7 @@ static char *_mcs51_keywords[] =
   "idata",
   "interrupt",
   "keil",
+  "keil_params",
   "naked",
   "near",
   "nonbanked",
@@ -127,8 +128,14 @@ _mcs51_regparm (sym_link * l, bool reentrant)
 
       if (generic && !options.keil_gptr)
         werror (E_C51_INTERFACE, "generic __keil arguments require --keil-generic-pointers or --keil-data");
-      if (regParmFlg >= 3 || (size == 4 && regParmFlg) || size > 4 || !size ||
-          (size == 3 && !generic) || IS_BIT (l))
+      if (size > 4 || !size || (size == 3 && !generic) || IS_BIT (l))
+        {
+          werror (E_C51_INTERFACE, "unsupported __keil argument type");
+          return 0;
+        }
+      if (FUNC_KEIL_SPACE (regParmFuncType) && regParmFlg >= FUNC_KEIL_REGS (regParmFuncType))
+        return 0;
+      if (regParmFlg >= 3 || (size == 4 && regParmFlg))
         {
           werror (E_C51_INTERFACE, "__keil argument requires a memory parameter or an unsupported type");
           return 0;
@@ -277,6 +284,7 @@ _mcs51_getRegName (const struct reg_info *reg)
 static void
 _mcs51_genAssemblerPreamble (FILE * of)
 {
+  c51Interfaces (of);
   if (options.parms_in_bank1)
     {
       int i;

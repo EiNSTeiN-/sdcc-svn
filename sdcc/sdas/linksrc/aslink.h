@@ -548,6 +548,7 @@ struct  head
         int     h_nmode;        /* # of modes */
         struct  mode  **m_list; /* Mode list */
         char *  m_id;           /* Module name */
+        int     h_sdcc;         /* Module carries an SDCC option record */
 };
 
 /*
@@ -1208,6 +1209,11 @@ extern  VOID            setbank(void);
 extern  VOID            module(void);
 extern  VOID            newhead(void);
 extern  VOID            newmode(void);
+
+/* lkc51.c */
+extern  VOID            c51_record(char *line);
+extern  VOID            c51_resolve(void);
+extern  VOID            c51_reserve(unsigned long *xram);
 
 /* lksym.c */
 extern  int             hash(char *p, int cflag);

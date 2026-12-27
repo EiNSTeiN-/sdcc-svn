@@ -389,6 +389,13 @@ def check_signatures(cwd, cc):
         "void f(long n, int m) __keil;",
         "void f(char *a, char *b) __keil;",
         "void f(int a) __keil __using(2);",
+        "void f(int a) __keil_params(0x2000);",
+        "void f(int a) __keil __keil_params(0xffff);",
+        "void f(int a) __keil __keil_params(__data, 0x7f, 1);",
+        "void f(int a) __keil __keil_params(__idata, 0x40, 2);",
+        "void f(int a) __keil __keil_params(__data, 0x18, 0);",
+        "void f(int a) __keil __keil_params(0x10000UL);",
+        "void f(void) __keil __keil_params(0x2000);",
         "void f(void) __acall __banked;",
         "void f(__bit b) __keil;",
         "long long f(void) __keil;",
@@ -423,6 +430,7 @@ def check_control(cwd, cc, stock):
 
 
 def main():
+    from extended import check_blocks, check_block_errors
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
     parser.add_argument("--sim", default="s51")
@@ -446,6 +454,9 @@ def main():
                     if model != "huge":
                         check_registers(cwd, args.cc, args.sim, flags, mode)
                         check_registers(cwd, args.cc, args.sim, flags, mode, helpers=True)
+                        if mode == "--keil-data":
+                            check_blocks(cwd, args.cc, args.sim, [*flags, mode] + (["--keil-helpers"] if peep else []))
+        check_block_errors(cwd, args.cc, args.stock)
         check_mixed(cwd, args.cc)
         check_signatures(cwd, args.cc)
         if args.stock:

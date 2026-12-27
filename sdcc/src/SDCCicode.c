@@ -3519,7 +3519,23 @@ geniCodeParms (ast * parms, value * argVals, int *iArg, int *stack, sym_link * f
   else
     {
       /* now decide whether to push or assign */
-      if (!(options.stackAuto || IFFUNC_ISREENT (ftype)))
+      if (FUNC_KEIL_SPACE (ftype))
+        {
+          value *arg;
+          unsigned offset = 0;
+          symbol *slot = newSymbol ("__keil_param", 0);
+          for (arg = FUNC_ARGS (ftype); arg != argVals; arg = arg->next)
+            offset += getSize (arg->type);
+          slot->type = argVals->type;
+          keilParamSlot (slot, ftype, offset);
+          /* The store itself is observable at the call boundary. */
+          if (IS_PTR (slot->type))
+            DCL_PTR_VOLATILE (slot->type) = 1;
+          else
+            SPEC_VOLATILE (slot->etype) = 1;
+          geniCodeAssign (operandFromSymbol (slot), pval, 1, 0);
+        }
+      else if (!(options.stackAuto || IFFUNC_ISREENT (ftype)))
         {
           /* assign */
           operand *top = operandFromValue (argVals);
@@ -3601,7 +3617,8 @@ geniCodeCall (operand * left, ast * parms, int lvl)
     ftype = ftype->next;
 
   /* first the parameters */
-  if ((options.stackAuto || IFFUNC_ISREENT (ftype)) && !IFFUNC_ISBUILTIN (ftype))
+  if ((options.stackAuto || IFFUNC_ISREENT (ftype)) && !IFFUNC_ISBUILTIN (ftype) &&
+      !FUNC_KEIL_SPACE (ftype))
     {
       value *argVals;
       int nArgs = 0;
@@ -3762,7 +3779,8 @@ geniCodeFunctionBody (ast * tree, int lvl)
 
   /* for all parameters that are passed
      on registers add a "receive" */
-  geniCodeReceive (tree->values.args, func);
+  if (!FUNC_KEIL_SPACE (currFunc->type))
+    geniCodeReceive (tree->values.args, func);
 
   /* generate code for the body */
   ast2iCode (tree->right, lvl + 1);

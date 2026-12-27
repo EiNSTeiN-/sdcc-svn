@@ -801,6 +801,8 @@ VOID lnkarea2 (void)
         memset(idatamap, ' ', 256);
         memset(codemap8051, 0, sizeof(codemap8051));
         memset(xdatamap, 0, sizeof(xdatamap));
+        if (TARGET_IS_8051)
+                c51_reserve(xdatamap);
 
         /* first sort all absolute areas to the front */
         ap = areap;

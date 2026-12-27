@@ -279,6 +279,9 @@ typedef struct sym_link
     unsigned iar:1;                 /* IAR calling convention               */
     unsigned cosmic:1;              /* Cosmic calling convention            */
     unsigned keil:1;                /* MCS-51 C51 register convention       */
+    unsigned char keil_space;       /* DATA, IDATA or XDATA parameter block */
+    unsigned char keil_regs;        /* number of arguments sent in registers */
+    unsigned short keil_base;       /* first byte, including register homes */
     unsigned acall:1;               /* MCS-51 page-local direct call        */
     unsigned carry_zero:1;          /* zero flag alongside a C51 result     */
     unsigned z88dk_fastcall:1;      /* For the z80-related ports: Function has a single paramter of at most 32 bits that is passed in dehl */
@@ -439,6 +442,9 @@ extern sym_link *validateLink (sym_link * l,
 #define FUNC_INTNO(x) (x->funcAttrs.intno)
 #define FUNC_SDCCCALL(x) (x->funcAttrs.sdcccall)
 #define FUNC_ISKEIL(x) (x->funcAttrs.keil)
+#define FUNC_KEIL_SPACE(x) (x->funcAttrs.keil_space)
+#define FUNC_KEIL_REGS(x) (x->funcAttrs.keil_regs)
+#define FUNC_KEIL_BASE(x) (x->funcAttrs.keil_base)
 #define FUNC_ACALL(x) (x->funcAttrs.acall)
 #define FUNC_CARRY_ZERO(x) (x->funcAttrs.carry_zero)
 #define FUNC_REGBANK(x) (x->funcAttrs.regbank)

@@ -611,7 +611,24 @@ allocGlobal (symbol * sym)
 }
 
 /*-----------------------------------------------------------------*/
-/* allocParms - parameters are always passed on stack              */
+/* Bind the storage of a parameter without changing the pointee's space
+   or the function prototype. Callers use a fresh symbol for each store.
+   The numeric assembler expression needs no external _PARM_n symbol. */
+void
+keilParamSlot (symbol *sym, const sym_link *type, unsigned offset)
+{
+  unsigned address = FUNC_KEIL_BASE (type) + offset;
+  sym->type = copyLinkChain (sym->type);
+  sym->etype = getSpec (sym->type);
+  SPEC_SCLS (sym->etype) = FUNC_KEIL_SPACE (type);
+  defaultOClass (sym);
+  SPEC_ADDR (sym->etype) = address;
+  SPEC_ABSA (sym->etype) = 1;
+  sym->_isparm = 1;
+  SNPRINTF (sym->rname, sizeof (sym->rname), "0x%04x", address);
+}
+
+/* allocParms - bind parameter storage                             */
 /*-----------------------------------------------------------------*/
 void
 allocParms (value *val, bool smallc)
@@ -619,6 +636,7 @@ allocParms (value *val, bool smallc)
   value *lval;
   int pNum = 1;
   int stackParamSizeAdjust = 0;
+  unsigned offset = 0;
 
   if (smallc)
     {
@@ -641,6 +659,15 @@ allocParms (value *val, bool smallc)
         
       /* check the declaration */
       checkDecl (lval->sym, 0);
+
+      if (FUNC_KEIL_SPACE (currFunc->type))
+        {
+          lval->sym->ismyparm = 1;
+          lval->sym->localof = currFunc;
+          keilParamSlot (lval->sym, currFunc->type, offset);
+          offset += getSize (lval->type);
+          continue;
+        }
 
       /* if this a register parm then allocate
          it as a local variable by adding it
@@ -774,7 +801,7 @@ deallocParms (value * val)
 
       /* move the rname if any to the name for both val & sym */
       /* and leave a copy of it in the symbol table           */
-      if (lval->sym->rname[0])
+      if (lval->sym->rname[0] && !FUNC_KEIL_SPACE (currFunc->type))
         {
           char buffer[SDCC_NAME_MAX];
           symbol * argsym = lval->sym;

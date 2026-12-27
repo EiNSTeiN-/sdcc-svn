@@ -1022,7 +1022,8 @@ processParms (ast * func, value * defParm, ast ** actParm, int *parmNumber,     
   /* if the function is being called via a pointer &  */
   /* this parameter is not passed in registers        */
   /* then the function must be defined reentrant      */
-  if (IS_FUNCPTR (func->ftype) && !SPEC_REGPARM ((*actParm)->etype) && !IFFUNC_ISREENT (functype) && !options.stackAuto)
+  if (IS_FUNCPTR (func->ftype) && !SPEC_REGPARM ((*actParm)->etype) && !IFFUNC_ISREENT (functype) &&
+      !FUNC_KEIL_SPACE (functype) && !options.stackAuto)
     {
       werror (E_NONRENT_ARGS);
       fatalError++;
@@ -5819,7 +5820,8 @@ decorateType (ast *tree, RESULT_TYPE resultType, bool reduceTypeAllowed)
           if (!optimize.noStdLibCall)
             optStdLibCall (tree, resultType);
 
-          if ((options.stackAuto || IFFUNC_ISREENT (functype)) && !IFFUNC_ISBUILTIN (functype))
+          if ((options.stackAuto || IFFUNC_ISREENT (functype)) && !IFFUNC_ISBUILTIN (functype) &&
+              !FUNC_KEIL_SPACE (functype))
             reverseParms (tree->right, 1);
 
           TTYPE (tree) = copyLinkChain(functype->next);
@@ -7684,7 +7686,8 @@ createFunction (symbol * name, ast * body)
   allocParms (FUNC_ARGS (name->type), IFFUNC_ISSMALLC (name->type));  /* allocate the parameters */
 
   /* do processing for parameters that are passed in registers */
-  processRegParms (FUNC_ARGS (name->type), body);
+  if (!FUNC_KEIL_SPACE (name->type))
+    processRegParms (FUNC_ARGS (name->type), body);
 
   /* set the stack pointer */
   stackPtr = 0;

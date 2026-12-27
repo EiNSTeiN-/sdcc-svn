@@ -837,6 +837,14 @@ mergeSpec (sym_link * dest, sym_link * src, const char *name)
   FUNC_ISINLINE (dest) |= FUNC_ISINLINE (src);
   FUNC_ISNORETURN (dest) |= FUNC_ISNORETURN (src);
   FUNC_ISKEIL (dest) |= FUNC_ISKEIL (src);
+  if (FUNC_KEIL_SPACE (src))
+    {
+      if (FUNC_KEIL_SPACE (dest))
+        werror (E_C51_INTERFACE, "multiple __keil_params declarations");
+      FUNC_KEIL_SPACE (dest) = FUNC_KEIL_SPACE (src);
+      FUNC_KEIL_BASE (dest) = FUNC_KEIL_BASE (src);
+      FUNC_KEIL_REGS (dest) = FUNC_KEIL_REGS (src);
+    }
   FUNC_ACALL (dest) |= FUNC_ACALL (src);
   FUNC_CARRY_ZERO (dest) |= FUNC_CARRY_ZERO (src);
   if (FUNC_ISRAISONANCE (dest) && (FUNC_ISIAR (src) || FUNC_ISCOSMIC (src) || FUNC_SDCCCALL (src) >= 0 || FUNC_ISZ88DK_CALLEE (src)) ||
@@ -2573,6 +2581,14 @@ computeType (sym_link * type1, sym_link * type2, RESULT_TYPE resultType, int op)
 }
 
 /*------------------------------------------------------------------*/
+static bool
+sameKeilInterface (const sym_link *a, const sym_link *b)
+{
+  return FUNC_ISKEIL (a) == FUNC_ISKEIL (b) && FUNC_CARRY_ZERO (a) == FUNC_CARRY_ZERO (b) &&
+    FUNC_KEIL_SPACE (a) == FUNC_KEIL_SPACE (b) && FUNC_KEIL_BASE (a) == FUNC_KEIL_BASE (b) &&
+    FUNC_KEIL_REGS (a) == FUNC_KEIL_REGS (b);
+}
+
 /* compareFuncType - compare function prototypes                    */
 /*------------------------------------------------------------------*/
 int
@@ -2615,7 +2631,7 @@ compareFuncType (sym_link * dest, sym_link * src)
     IFFUNC_ISZ88DK_CALLEE (dest) != IFFUNC_ISZ88DK_CALLEE (src))
     return 0;
 
-  if (FUNC_ISKEIL (dest) != FUNC_ISKEIL (src) || FUNC_CARRY_ZERO (dest) != FUNC_CARRY_ZERO (src) ||
+  if (!sameKeilInterface (dest, src) ||
     IFFUNC_ISRAISONANCE (dest) != IFFUNC_ISRAISONANCE (src) ||
     IFFUNC_ISCOSMIC (dest) != IFFUNC_ISCOSMIC (src) ||
     IFFUNC_ISIAR (dest) != IFFUNC_ISIAR (src))
@@ -2882,7 +2898,7 @@ compareTypeExact (sym_link * dest, sym_link * src, long level)
 
                   if (IFFUNC_ISZ88DK_FASTCALL (dest) != IFFUNC_ISZ88DK_FASTCALL (src))
                     return 0;
-                  if (FUNC_ISKEIL (dest) != FUNC_ISKEIL (src) || FUNC_CARRY_ZERO (dest) != FUNC_CARRY_ZERO (src))
+                  if (!sameKeilInterface (dest, src))
                     return 0;
                   if (IFFUNC_ISRAISONANCE (dest) != IFFUNC_ISRAISONANCE (src))
                     return 0;
@@ -3417,6 +3433,7 @@ processFuncArgs (symbol *func, sym_link *funcType)
   int pNum = 1;
   char *funcName = NULL;
   int funcCdef = 0;
+  unsigned blockSize = 0;
 
   if (func && !funcType)
     funcType = func->type;
@@ -3457,6 +3474,10 @@ processFuncArgs (symbol *func, sym_link *funcType)
 
   if (FUNC_ACALL (funcType) && IFFUNC_ISBANKEDCALL (funcType))
     werror (E_C51_INTERFACE, "__acall requires a nonbanked direct target");
+  if (FUNC_KEIL_SPACE (funcType) &&
+      (!FUNC_ISKEIL (funcType) || !options.keil_data || FUNC_ISNAKED (funcType) ||
+       FUNC_ISINLINE (funcType) || (FUNC_ISREENT (funcType) && !options.stackAuto)))
+    werror (E_C51_INTERFACE, "__keil_params requires --keil-data and a nonrecursive __keil function");
   /* addDecl can visit the function before its return specifier is merged. */
   if (FUNC_CARRY_ZERO (funcType) && funcType->next && (!IS_SPEC (funcType->next) || SPEC_NOUN (funcType->next)) &&
       (!FUNC_ISKEIL (funcType) || !IS_INTEGRAL (funcType->next) ||
@@ -3482,6 +3503,8 @@ processFuncArgs (symbol *func, sym_link *funcType)
   if (val && IS_VOID (val->type))
     {
       FUNC_ARGS (funcType) = NULL;
+      if (FUNC_KEIL_SPACE (funcType))
+        werror (E_C51_INTERFACE, "__keil_params requires at least one argument");
       return;
     }
 
@@ -3526,13 +3549,28 @@ processFuncArgs (symbol *func, sym_link *funcType)
               SPEC_ARGREG (val->sym->etype) = argreg;
             }
         }
-      else if (IFFUNC_ISREENT (funcType))
+      else if (IFFUNC_ISREENT (funcType) && !FUNC_KEIL_SPACE (funcType))
         {
           FUNC_HASSTACKPARM (funcType) = 1;
         }
 
+      if (FUNC_KEIL_SPACE (funcType))
+        blockSize += getSize (val->type);
       val = val->next;
       pNum++;
+    }
+
+  if (FUNC_KEIL_SPACE (funcType))
+    {
+      unsigned limit = FUNC_KEIL_SPACE (funcType) == S_XDATA ? 65536 :
+        FUNC_KEIL_SPACE (funcType) == S_DATA ? 128 : 256;
+      if (!blockSize || FUNC_KEIL_REGS (funcType) >= pNum ||
+          FUNC_KEIL_BASE (funcType) + blockSize > limit ||
+          (FUNC_KEIL_SPACE (funcType) != S_XDATA && FUNC_KEIL_BASE (funcType) < 32))
+        werror (E_C51_INTERFACE, "invalid __keil_params register count or block outside usable memory");
+      /* Callers and callees address the declared block directly. No
+         synthesized _PARM_n symbols or automatic stack slots are needed. */
+      return;
     }
 
   /* if this is an internal generated function call */
@@ -3712,6 +3750,11 @@ dbuf_printTypeChain (sym_link * start, struct dbuf_s *dbuf)
                 dbuf_append_str (dbuf, " __cosmic");
               if (FUNC_ISKEIL (type))
                 dbuf_append_str (dbuf, " __keil");
+              if (FUNC_KEIL_SPACE (type))
+                dbuf_printf (dbuf, " __keil_params(%s,0x%04x,%u)",
+                             FUNC_KEIL_SPACE (type) == S_XDATA ? "__xdata" :
+                             FUNC_KEIL_SPACE (type) == S_DATA ? "__data" : "__idata",
+                             FUNC_KEIL_BASE (type), FUNC_KEIL_REGS (type));
               if (FUNC_ACALL (type))
                 dbuf_append_str (dbuf, " __acall");
               if (FUNC_CARRY_ZERO (type))

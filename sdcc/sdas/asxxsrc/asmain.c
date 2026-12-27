@@ -527,7 +527,10 @@ main(int argc, char *argv[])
                         /* JLH: if line begins with ";!", then
                          * pass this comment on to the output file
                          */
-                        if (oflag && (pass == 1) && (ip[0] == ';') && (ip[1] == '!')) {
+                        /* C51 records belong to this module. Emit them after
+                         * the object header and global symbol directory. */
+                        if (oflag && (ip[0] == ';') && (ip[1] == '!') &&
+                            pass == (!strncmp(ip, ";!C51 ", 6) ? 2 : 1)) {
                                 fprintf(ofp, "%s\n", ip );
                         }
 

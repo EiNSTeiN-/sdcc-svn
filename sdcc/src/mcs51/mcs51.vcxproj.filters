@@ -14,6 +14,9 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="c51.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="gen.c">
       <Filter>Source Files</Filter>
     </ClCompile>

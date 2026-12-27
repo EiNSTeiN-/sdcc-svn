@@ -11,7 +11,7 @@ import tempfile
 
 SOURCE = Path(__file__).resolve().parents[2]
 MODELS = ("large", "large-stack-auto", "small", "small-stack-auto", "medium", "huge")
-TOOLS = ("sdcpp", "sdas8051", "sdld", "sdar", "sdnm", "sdranlib", "packihx", "makebin")
+TOOLS = ("sdcpp", "sdar", "sdnm", "sdranlib", "packihx", "makebin")
 
 
 def main():
@@ -59,10 +59,13 @@ def main():
                            stdout=output, text=True, check=True)
         make = ["make", "-j" + str(args.jobs), "SDCC_SUB_VERSION=c51"]
         run(*make, "-C", "src")
+        run(*make, "-C", "sdas/as8051", "all")
+        run(*make, "-C", "sdas/linksrc", "sdcc-ld8051")
         for name in TOOLS:
             shutil.copy2(stock / "bin" / name, bindir / name)
             (build / "bin" / name).symlink_to(bindir / name)
-        shutil.copy2(build / "bin/sdcc", bindir / "sdcc")
+        for name in ("sdcc", "sdas8051", "sdld"):
+            shutil.copy2(build / "bin" / name, bindir / name)
         shutil.copytree(stock / "share/sdcc/include", share / "include")
         run(*make, "-C", "device/lib", "keil-mcs51", "KEIL_MODELS=" + " ".join(MODELS))
         for model in MODELS:
@@ -71,7 +74,7 @@ def main():
                 name = flavor + model
                 shutil.copytree(build / "device/lib/build" / name, share / "lib" / name)
         run(bindir / "sdcc", "-v")
-        run(sys.executable, SOURCE / "support/keil/check.py", "--cc", bindir / "sdcc",
+        run(sys.executable, "-B", SOURCE / "support/keil/check.py", "--cc", bindir / "sdcc",
             "--sim", args.sim, "--stock", stock / "bin/sdcc")
         target.rename(prefix)
     print(f"Installed {prefix / 'bin/sdcc'}")
