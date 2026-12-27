@@ -442,7 +442,7 @@ def check_control(cwd, cc, stock):
 
 
 def main():
-    from extended import check_blocks, check_block_errors, check_banks, check_bank_errors
+    from extended import check_blocks, check_block_errors, check_banks, check_bank_errors, check_moves
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
     parser.add_argument("--sim", default="s51")
@@ -466,6 +466,12 @@ def main():
                     if model != "huge":
                         check_registers(cwd, args.cc, args.sim, flags, mode)
                         check_registers(cwd, args.cc, args.sim, flags, mode, helpers=True)
+                        move_flags = [*flags, mode]
+                        if not peep:
+                            move_flags.remove("--opt-code-size")
+                            move_flags += ["--nogcse", "--nolabelopt", "--noinvariant",
+                                           "--noinduction", "--noloopreverse", "--nolospre"]
+                        check_moves(cwd, args.cc, args.sim, move_flags)
                         if mode == "--keil-data":
                             extended = [*flags, mode] + (["--keil-helpers"] if peep else [])
                             check_blocks(cwd, args.cc, args.sim, extended)

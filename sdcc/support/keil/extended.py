@@ -226,3 +226,47 @@ void main(void) {}
         msg = run(cwd, cc, *opts, "-o", "app.ihx", "table.rel", "other.rel", reject=True)
         if error not in msg:
             raise AssertionError(msg)
+
+
+def check_moves(cwd, cc, sim, flags):
+    addr = compile_objects(cwd, cc, flags, ("moves",))
+    # Unaligned ranges cross a page boundary. The marker 7e is opaque.
+    for wrapper, helper, size, skip in [
+        ("move_pointer", "_keil_gptrmove", 3, 0),
+        ("move_word", "_keil_wordmove", 2, 0),
+        ("move_descriptor", "_keil_descmove", 3, 1),
+    ]:
+        for test, shift in enumerate((-6, -2, -1, 0, 1, 2, 5)):
+            bank = test % 4
+            base, i = 0x45f7, 7
+            j = i + shift
+            src, dst = base+i-skip, base+j
+            initial, setup = registers(bank, addr["stop"], {6: dst >> 8, 7: dst & 255,
+                                                              4: src >> 8, 5: src & 255})
+            memory = bytearray((0x53 + k*37) & 255 for k in range(18))
+            memory[i-1:i+3] = bytes([0x73, (1, 0, 0xfe, 0xff, 0x7e, 1, 0)[test], 0xa5, 0x69])
+            saved = memory[i:i+size]
+            setup += [f"set mem xram {base} " + " ".join(map(str, memory)),
+                      "set mem sfr 0xf0 0x5c"]
+            memory[j:j+size] = saved
+            expected = [("read", src+k) for k in range(size + skip)]
+            expected += [("write", dst+k) for k in range(size)]
+            check_events(cwd, sim, addr[wrapper], addr["stop"], expected,
+                         range(base, base+len(memory)), setup)
+            for entry in (wrapper, helper):
+                out, regs = execute(cwd, sim, setup, addr[entry], addr["stop"], bank, initial,
+                                    [f"dump /h xram {base} {base+17} 18",
+                                     "dump /h sfr 224 224 1", "dump /h sfr 240 240 1"])
+                expect(dump(out, base, 18), memory, f"{entry} bytes at displacement {shift}")
+                if skip:
+                    expect(regs[7], 0x73, "length captured before pointer")
+                if size == 2:
+                    expect(regs[6:8], saved, "word snapshot")
+                elif not skip or entry == helper:
+                    expect(regs[1:4][::-1], saved, "pointer snapshot")
+                if entry == helper:
+                    expect(dump(out, 128, 4)[2:], (dst+size-1).to_bytes(2, "little"), "final DPTR")
+                    expect(dump(out, 224, 1)[0], saved[-1], "ACC low byte")
+                    expect(dump(out, 240, 1)[0], 0x5c, "B preserved")
+                    parity = bin(saved[-1]).count("1") & 1
+                    expect(dump(out, 208, 1)[0], (0xc2 | bank << 3) + parity, "PSW and parity")

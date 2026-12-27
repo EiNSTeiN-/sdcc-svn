@@ -67,6 +67,7 @@ def main():
         for name in ("sdcc", "sdas8051", "sdld"):
             shutil.copy2(build / "bin" / name, bindir / name)
         shutil.copytree(stock / "share/sdcc/include", share / "include")
+        shutil.copy2(SOURCE / "device/include/mcs51/keil.h", share / "include/mcs51/keil.h")
         run(*make, "-C", "device/lib", "keil-mcs51", "KEIL_MODELS=" + " ".join(MODELS))
         for model in MODELS:
             shutil.copytree(stock / "share/sdcc/lib" / model, share / "lib" / model)

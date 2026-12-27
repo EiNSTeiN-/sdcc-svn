@@ -29,9 +29,9 @@ Checked items have executable tests in this branch. Unchecked items remain open.
 
   **Verified** with [two banked callees](sdcc/support/keil/banks.c) and a [separate caller](sdcc/support/keil/gates.c). A callback crosses the flash window by its two-byte common address. The simulator checks nested calls, including different logical markers on the same physical bank, restoration in reverse order and the returned value in every PSW bank.
 
-- [ ] **3. Copy partially overlapping generic pointer slots safely.** Define a byte-based operation for slots that can overlap. Read the selector and both address bytes before the first write. Reuse the [slot helpers](#copying-and-returning-a-slot) where they preserve that order. Avoid relying on direct assignment between partially overlapping typed objects.
+- [x] **3. [Copy partially overlapping generic pointer slots safely](#overlapping-slots).** Define a byte-based operation for slots that can overlap. Read the selector and both address bytes before the first write. Reuse the [slot helpers](#copying-and-returning-a-slot) where they preserve that order. Avoid relying on direct assignment between partially overlapping typed objects.
 
-  **Done when** one operation replaces manual pointer packing and copying. Trace all three reads followed by all three writes for identical slots, disjoint slots and slots shifted by one or two bytes in either direction. Check the destination and returned pointer against the original source with optimization enabled and disabled.
+  **Verified** with [byte-range moves](sdcc/support/keil/moves.c) in both data modes. The simulator observes three reads followed by three writes for identical, disjoint and partially overlapping slots, including shifts of one and two bytes in both directions. It checks the snapshot, guards, destination, registers and flags in optimized builds and with the optimizer passes listed in `check.py` disabled.
 
 - [ ] **4. Extend Keil runtime and register conventions.** Describe additional helper interfaces, including inputs, results, clobbered registers, flags and observable memory accesses. Teach the compiler to select a matching library routine or fixed CODE entry from a typed C expression.
 
@@ -469,6 +469,40 @@ The optimized `publish` takes 28 bytes with the page-local declaration of `arm` 
 
 `snapshot` starts with `MOV DPL,R7` and `MOV DPH,R6` for the two-byte slot address. The loader returns the three-byte snapshot in R3, R2 and R1. The store preserves it for the return. A getter can also use `return mapping;` or `return *src;` and a setter can use `mapping = p;` or `*dst = p;`.
 
+### Overlapping slots
+
+For ranges that may partially overlap, use the declarations in [`<mcs51/keil.h>`](sdcc/device/include/mcs51/keil.h). They take byte ranges in XDATA, destination first, and work with either data mode. They do not require `--keil-helpers`. The [implementations](sdcc/device/lib/mcs51/keil_moves.asm) read every source byte before the first store, including when the addresses are identical.
+
+```c
+#include <mcs51/keil.h>
+volatile __xdata uint8_t window[12];
+
+void *shift_slot(void) __keil
+{
+    return _keil_gptrmove(&window[3], &window[2]);
+}
+```
+
+For `window[2..5]` initially `01 43 fe 00`, the final bytes are `01 01 43 fe` and the result is the original pointer to XDATA 43feh. The selector travels unchanged, even if unknown. Neither address is followed as a generic pointer. The caller passes the destination in R6:R7 and the source in R4:R5. The library executes
+
+```asm
+__keil_gptrmove:
+    mov  dpl,r5
+    mov  dph,r4
+    lcall __keil_gptrload
+    mov  dpl,r7
+    mov  dph,r6
+    ljmp __keil_gptrstore
+```
+
+| Call | Reads, then writes | C result and registers at the library return |
+| --- | --- | --- |
+| `_keil_gptrmove(dst, src)` | Three bytes to three bytes | Original generic pointer in R3:R2:R1 |
+| `_keil_wordmove(dst, src)` | Two high-first bytes to two bytes | Original word in R6:R7, R2:R1 also hold the word |
+| `_keil_descmove(dst, src)` | Length followed by three pointer bytes, writes only the pointer | Length in R7 and R0, pointer in R3:R2:R1 |
+
+All three leave DPTR on the final destination byte and ACC holding that byte. B and the arithmetic flags survive. Parity follows ACC. Subsequent C instructions can change those registers. These operations preserve volatile access order and allow overlap within the specified ranges. They provide no interrupt exclusion.
+
 ### Reading a field through the incoming pointer
 
 ```c
@@ -605,4 +639,4 @@ The supplied field primitives leave the triple intact. Offset primitives change 
 
 ## Integration limits
 
-The [independent fixtures](sdcc/support/keil/) check actual bytes and the ordered accesses. The snapshot test covers identical and disjoint slots. Another test stores through a pointer that aliases the destination slot's low byte and requires reloading the slot before the next read. Keep explicit handling for partially overlapping typed objects, special hardware register layouts, and sequences whose observable side effects go beyond ordinary C operations. Check the generated code when an interrupt can intervene between bytes. The tests do not certify arbitrary library calls, device-specific bank-switch hardware, exact instruction counts or whole firmware images.
+The [independent fixtures](sdcc/support/keil/) check actual bytes and the ordered accesses. The snapshot test covers identical and disjoint slots. Another test stores through a pointer that aliases the destination slot's low byte and requires reloading the slot before the next read. Use [byte-range moves](#overlapping-slots) for overlapping slots. Keep explicit handling for special hardware register layouts and sequences whose observable side effects go beyond ordinary C operations. Check the generated code when an interrupt can intervene between bytes. The tests do not certify arbitrary library calls, device-specific bank-switch hardware, exact instruction counts or whole firmware images.
