@@ -62,14 +62,18 @@ def trace(cwd, simulator, addr):
     watch("read", 0x4103, 3)
     watch("read", 0x4121)
     watch("write", 0x4306)
-    commands = [f"break {addr['before']}", "run", f"break {addr['after']}"]
-    for location in sorted({a for _, a in expected} | {0x4302}):
+    check_events(cwd, simulator, addr["before"], addr["after"], expected, {0x4302})
+
+
+def check_events(cwd, simulator, start, stop, expected, guards=()):
+    commands = [f"break {start}", "run", f"break {stop}"]
+    for location in sorted({a for _, a in expected} | set(guards)):
         commands.extend(f"break xram {k} {location}" for k in "rw")
     output = simulate(cwd, simulator, commands + ["run"] * (len(expected) + 1))
     events = [(k, int(a, 16)) for k, a in re.findall(
         r"Event .(read|write)' at xram\[0x([0-9a-f]+)\]", output)]
     expect(events, expected, "volatile access order")
-    if not re.search(rf"Stop at 0x0*{addr['after']:x}: .*Breakpoint", output):
+    if not re.search(rf"Stop at 0x0*{stop:x}: .*Breakpoint", output):
         raise AssertionError(f"Trace did not reach end marker\n{output[-500:]}")
 
 
@@ -90,7 +94,8 @@ def check_objects(cwd, cc, simulator, flags, mode):
         0x4100: bytes.fromhex("01 42 fe 01 43 06 01 43 02"),
         0x4402: word(0x6d72),
         0x4600: bytes.fromhex("01 42 fe 00 00 c4") + word(0x3c58) + addr["done"].to_bytes(3 if "--model-huge" in flags else 2, order),
-        0x4700: bytes.fromhex("c3 3a 51 9e c3 a7 01 c3 56 84 56 9b 00 01 01 00 01 01 00 97 89 ce 01 9e 9e"),
+        0x4700: bytes.fromhex("c3 3a 51 9e c3 a7 01 c3 56 84 56 9b 00 01 01 00 "
+                              "01 01 00 97 89 ce 01 9e 9e 58 3c 58 58 58 f1 72"),
         0x4900: bytes.fromhex("7e 60 5b"),
         0x4800: (0x89abcef1).to_bytes(4, order) + word(0x6d72) + word(0x42ff),
     }
@@ -104,6 +109,9 @@ def check_objects(cwd, cc, simulator, flags, mode):
         expect(dump(output, a, len(block)), block, f"XDATA {a:04x}")
     expect(dump(output, addr["table"], len(table)), table, "CODE pointer table")
     trace(cwd, simulator, addr)
+    if order == "big":
+        reads = [("read", 0x4606), ("read", 0x4607)] * 5
+        check_events(cwd, simulator, addr["before_narrow"], addr["after_narrow"], reads)
 
 
 def check_mixed(cwd, cc):

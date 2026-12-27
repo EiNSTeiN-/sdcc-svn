@@ -25,6 +25,8 @@ volatile __xdata uint8_t * volatile __xdata __at(0x4806) specific;
 
 void before(void) {}
 void after(void) {}
+void before_narrow(void) {}
+void after_narrow(void) {}
 void done(void) { facts[19] = 0x97; }
 void stop_here(void) { for (;;) {} }
 
@@ -78,6 +80,16 @@ void main(void)
     facts[20] = (uint8_t)(total >> 24);
     facts[21] = (uint8_t)(total >> 8);
     facts[22] = ++queued.size == 0x3c58;
+
+    before_narrow();
+    facts[25] = size_low(&queued);
+    facts[26] = size_high(&queued);
+    facts[27] = size_snapshot(&queued);
+    facts[28] = (uint8_t)queued.size;
+    facts[29] = size_any(&queued);
+    after_narrow();
+    facts[30] = (uint8_t)total;
+    facts[31] = (uint8_t)word;
 
     /* Simulate an opaque pointer received from another binary. */
     volatile uint8_t __xdata *raw = (volatile uint8_t __xdata *)&imported;

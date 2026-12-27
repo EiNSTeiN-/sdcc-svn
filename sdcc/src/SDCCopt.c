@@ -3144,6 +3144,14 @@ narrowRead (iCode *ic, operand **opp, eBBlock *ebp)
   if (IS_BOOL (resulttype) || getSize (resulttype) >= getSize (righttype))
     return 0;
 
+  /* MCS-51 pointer loads consume the address in IC_LEFT, without an
+     additional displacement from IC_RIGHT. On a high-first object a
+     narrowed load at that address would read the most significant bytes.
+     Keep the full load and the register cast. This also preserves both
+     accesses to a member inherited from a volatile aggregate. */
+  if (options.keil_data || (options.keil_gptr && IS_GENPTR (righttype)))
+    return 0;
+
   // Narrow read
   if (!port->little_endian)
     {

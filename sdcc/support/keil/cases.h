@@ -33,3 +33,7 @@ uint8_t payload(const volatile frame *f, uint8_t i);
 uint8_t via_xdata(const volatile __xdata uint8_t *p);
 uint8_t is_set(byte_ptr p);
 uint8_t equal(byte_ptr p, byte_ptr q);
+uint8_t size_low(volatile __xdata job *p);
+uint8_t size_high(volatile __xdata job *p);
+uint8_t size_snapshot(volatile __xdata job *p);
+uint8_t size_any(volatile job *p);

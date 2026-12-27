@@ -116,6 +116,17 @@ uint8_t item(const volatile frame *p, uint8_t i) { return p->payload[i]; }
 
 With `--keil-data`, a frame at XDATA 43fe places `count` at 4402. Assigning 6d72h stores 6d then 72. The generic getter reads the two bytes in that order, incrementing DPTR between calls. The pointer-only mode retains 72 then 6d. A normal nonbanked callback occupies two bytes with no memory selector. The test record has two generic pointers at offsets 0 and 3, a word at 6 and a callback at 8.
 
+### Narrowing a field
+
+```c
+uint8_t low(const volatile __xdata frame *p)
+{
+    return (uint8_t)p->count;
+}
+```
+
+When the word holds 6d72h, this returns 72h in either mode. In `--keil-data` the load reads 6dh then 72h before the cast selects the low byte. The compiler keeps the full load when narrowing from a high-first memory object. The tests cover a direct field, a pointer to XDATA, a generic pointer, an intermediate word, and the high byte obtained by shifting right eight bits.
+
 ## Register interfaces
 
 Put `__keil` on both the prototype and definition of a C51 function. Include the same annotation on a function pointer type used to call it. The annotation works independently of scalar order. A generic pointer crossing this boundary requires one of the two C51 data options.

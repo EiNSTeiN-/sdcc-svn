@@ -1,5 +1,14 @@
 #include "cases.h"
 
+uint8_t size_low(volatile __xdata job *p) { return (uint8_t)p->size; }
+uint8_t size_high(volatile __xdata job *p) { return (uint8_t)(p->size >> 8); }
+uint8_t size_snapshot(volatile __xdata job *p)
+{
+    uint16_t n = p->size;
+    return (uint8_t)n;
+}
+uint8_t size_any(volatile job *p) { return (uint8_t)p->size; }
+
 byte_ptr stage(byte_ptr volatile __xdata *src)
 {
     byte_ptr p = *src;
