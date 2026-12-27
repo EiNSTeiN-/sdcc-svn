@@ -14,6 +14,9 @@ volatile __xdata __at(0x6020) uint8_t report[3];
 volatile __xdata __at(0x6025) uint8_t original;
 volatile __xdata __at(0x6023) uint16_t total;
 void mixed(void) {}
+void room(void) {}
+void full(void) {}
+volatile __xdata __at(0x6030) uint8_t pushed[2];
 void completed(uint8_t v) __keil { status = v; }
 void before(void) {}
 void after(void) {}
@@ -40,5 +43,9 @@ void main(void)
     report[1] = reverse(&request, completed, 3, 12);
     report[2] = status;
     total = nohome(0x3412, &payload, 0x2715, 0);
+    room();
+    pushed[0] = push(&request, &payload);
+    full();
+    pushed[1] = push(&request, &payload);
     stop();
 }

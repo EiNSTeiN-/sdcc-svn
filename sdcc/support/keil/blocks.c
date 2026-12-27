@@ -21,6 +21,15 @@ uint16_t memory(uint8_t a, uint16_t b, uint8_t c, uint8_t d) MEMORY
     return a + b + c + d;
 }
 
+__bit push(uint8_t * volatile count, uint8_t * volatile element) GUARDED
+{
+    if (*count >= 8)
+        return 0;
+    uint8_t n = *element;
+    *count = n;
+    return 1;
+}
+
 void schedule(uint8_t *p, uint32_t ticks, callback done, uint8_t *user) SCHEDULE
 {
     done(*p + *user + (uint8_t)(ticks >> 24));

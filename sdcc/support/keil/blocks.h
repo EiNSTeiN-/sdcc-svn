@@ -18,6 +18,11 @@ uint16_t memory(uint8_t, uint16_t, uint8_t, uint8_t) MEMORY;
 #define SCHEDULE __keil __keil_params(__xdata, 0x57fc, 2)
 #define REVERSE __keil __keil_params(__xdata, 0x5900, 2, __keil_reverse)
 #define NOHOME __keil __keil_params(__xdata, 0x5940, 2, __keil_nohome)
+#ifndef SPAN
+#define SPAN 10
+#endif
+#define GUARDED __keil __keil_params(__xdata, 0x5540, 1, SPAN)
+__bit push(uint8_t * volatile, uint8_t * volatile) GUARDED;
 void schedule(uint8_t *, uint32_t, callback, uint8_t *) SCHEDULE;
 uint8_t reverse(uint8_t *, callback, uint8_t, uint8_t) REVERSE;
 uint16_t nohome(uint16_t, uint8_t *, uint16_t, callback) NOHOME;

@@ -239,7 +239,9 @@ __bit submit(void)
 
 The caller finishes the stores before `LCALL _send`. The callee starts with `MOV DPTR,#0x52fb`, `MOV A,R3`, `MOVX @DPTR,A` and advances DPTR for R2 and R1. The result is in carry. The same declaration works on a function pointer. `--stack-auto` still places locals on the stack. The argument block has a single instance, so concurrent calls, interrupts and recursion must never reuse it while live. Internal blocks must start at 20h or above, beyond all four register banks.
 
-The optional fourth argument specifies what the callee does with the register prefix. The caller still places each remaining argument at its declared offset.
+To reserve trailing callee scratch, supply the total block size in bytes. For example, `__bit push(void *, void *) __keil __keil_params(__xdata, 0x5540, 1, 10);` reserves ten bytes. The callee saves the first pointer at offsets 0 to 2 and the caller writes the second at 3 to 5. Neither step writes offsets 6 to 9. All declarations must agree on the size, which must contain the packed arguments.
+
+An optional final keyword specifies what the callee does with the register prefix. It follows the register count or the explicit block size. The caller still places each remaining argument at its declared offset.
 
 ```c
 typedef void (*callback)(uint8_t) __keil;

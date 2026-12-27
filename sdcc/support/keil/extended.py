@@ -33,8 +33,17 @@ def check_blocks(cwd, cc, sim, flags):
                               "dump /h xram 0x6010 0x6017 8", "dump /h xram 0x4353 0x4357 5",
                               "dump /h xram 0x57fc 0x5807 12", "dump /h xram 0x5900 0x5906 7",
                               "dump /h xram 0x5945 0x5948 4", "dump /h xram 0x6020 0x6025 6",
+                              "dump /h xram 0x6030 0x6031 2",
                               "dump /h iram 0x40 0x44 5", "dump /h iram 0xa0 0xa4 5"])
     cb = addr["completed"].to_bytes(2, "big")
+    for entry, end, room in [("room", "full", True), ("full", "stop", False)]:
+        accesses = [("write", 0x5540+i) for i in (3, 4, 5, 0, 1, 2)]
+        accesses += [("read", 0x5540+i) for i in range(3)] + [("read", 0x4732)]
+        if room:
+            accesses += [("read", 0x5540+i) for i in range(3, 6)] + [("read", 0x41ab)]
+            accesses += [("read", 0x5540+i) for i in range(3)] + [("write", 0x4732)]
+        check_events(cwd, sim, addr[entry], addr[end], accesses, [*range(0x5540, 0x554a), 0x41ab])
+    expect(dump(out, 0x6030, 2), bytes([1, 0]), "accepted and rejected carry results")
     expect(dump(out, 0x57fc, 12), bytes.fromhex("01 47 32 9a 87 65 43") + cb + bytes.fromhex("01 41 ab"),
            "generic pointer plus four-byte ticks and memory arguments")
     expect(dump(out, 0x5900, 7), bytes.fromhex("01 47 32") + cb + bytes([3, 12]), "reverse homes")
@@ -68,6 +77,10 @@ def check_block_errors(cwd, cc, stock):
         message = run(cwd, Path(shutil.which(stock) or stock).absolute().with_name("sdld"), "-nf", "app.lk", reject=True)
         if "__sdcc_c51_v1" not in message:
             raise AssertionError(message)
+    run(cwd, cc, *flags, "-DSPAN=9", "-c", HERE / "submit.c")
+    message = run(cwd, cc, *flags, "-o", "app.ihx", "submit.rel", "blocks.rel", reject=True)
+    if "Conflicting C51 interface for _push" not in message:
+        raise AssertionError(message)
     # A static function with a low block must keep ordinary globals clear of it.
     (cwd / "reserved.c").write_text("""
 static unsigned sum(unsigned char a, unsigned b) __keil __keil_params(5) { return a+b; }
@@ -76,6 +89,11 @@ void main(void) { scratch[1] = sum(1, 2); }
 """)
     run(cwd, cc, *flags, "-o", "app.ihx", "reserved.c")
     expect(symbols(cwd)["scratch"], 8, "reserved block at XDATA 5..7")
+    source = (cwd / "reserved.c").read_text()
+    for suffix in ("10", "10, __keil_nohome"):
+        (cwd / "reserved.c").write_text(source.replace("params(5)", f"params(__xdata, 5, 1, {suffix})"))
+        run(cwd, cc, *flags, "-o", "app.ihx", "reserved.c")
+        expect(symbols(cwd)["scratch"], 15, "argument block including private callee scratch")
 
 
 def image(cwd):

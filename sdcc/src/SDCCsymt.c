@@ -855,6 +855,7 @@ mergeSpec (sym_link * dest, sym_link * src, const char *name)
       FUNC_KEIL_SPACE (dest) = FUNC_KEIL_SPACE (src);
       FUNC_KEIL_BASE (dest) = FUNC_KEIL_BASE (src);
       FUNC_KEIL_REGS (dest) = FUNC_KEIL_REGS (src);
+      FUNC_KEIL_SPAN (dest) = FUNC_KEIL_SPAN (src);
       FUNC_KEIL_REVERSE (dest) = FUNC_KEIL_REVERSE (src);
       FUNC_KEIL_NOHOME (dest) = FUNC_KEIL_NOHOME (src);
     }
@@ -2614,7 +2615,7 @@ sameKeilInterface (const sym_link *a, const sym_link *b)
   return FUNC_ISKEIL (a) == FUNC_ISKEIL (b) && FUNC_CARRY_ZERO (a) == FUNC_CARRY_ZERO (b) &&
     FUNC_KEIL_SPACE (a) == FUNC_KEIL_SPACE (b) && FUNC_KEIL_BASE (a) == FUNC_KEIL_BASE (b) &&
     FUNC_KEIL_REGS (a) == FUNC_KEIL_REGS (b) && FUNC_KEIL_REVERSE (a) == FUNC_KEIL_REVERSE (b) &&
-    FUNC_KEIL_NOHOME (a) == FUNC_KEIL_NOHOME (b);
+    FUNC_KEIL_NOHOME (a) == FUNC_KEIL_NOHOME (b) && FUNC_KEIL_SPAN (a) == FUNC_KEIL_SPAN (b);
 }
 
 /* compareFuncType - compare function prototypes                    */
@@ -3602,7 +3603,8 @@ processFuncArgs (symbol *func, sym_link *funcType)
       if (!blockSize || FUNC_KEIL_REGS (funcType) >= pNum ||
           (FUNC_KEIL_REVERSE (funcType) && FUNC_KEIL_REGS (funcType) < 2) ||
           (FUNC_KEIL_NOHOME (funcType) && !FUNC_KEIL_REGS (funcType)) ||
-          FUNC_KEIL_BASE (funcType) + blockSize > limit ||
+          (FUNC_KEIL_SPAN (funcType) && FUNC_KEIL_SPAN (funcType) < blockSize) ||
+          FUNC_KEIL_BASE (funcType) + max (FUNC_KEIL_SPAN (funcType), blockSize) > limit ||
           (FUNC_KEIL_SPACE (funcType) != S_XDATA && FUNC_KEIL_BASE (funcType) < 32))
         werror (E_C51_INTERFACE, "invalid __keil_params register count or block outside usable memory");
       /* Callers and callees address the declared block directly. No
@@ -3788,12 +3790,16 @@ dbuf_printTypeChain (sym_link * start, struct dbuf_s *dbuf)
               if (FUNC_ISKEIL (type))
                 dbuf_append_str (dbuf, " __keil");
               if (FUNC_KEIL_SPACE (type))
-                dbuf_printf (dbuf, " __keil_params(%s,0x%04x,%u%s)",
-                             FUNC_KEIL_SPACE (type) == S_XDATA ? "__xdata" :
-                             FUNC_KEIL_SPACE (type) == S_DATA ? "__data" : "__idata",
-                             FUNC_KEIL_BASE (type), FUNC_KEIL_REGS (type),
-                             FUNC_KEIL_REVERSE (type) ? ",__keil_reverse" :
-                             FUNC_KEIL_NOHOME (type) ? ",__keil_nohome" : "");
+                {
+                  dbuf_printf (dbuf, " __keil_params(%s,0x%04x,%u",
+                               FUNC_KEIL_SPACE (type) == S_XDATA ? "__xdata" :
+                               FUNC_KEIL_SPACE (type) == S_DATA ? "__data" : "__idata",
+                               FUNC_KEIL_BASE (type), FUNC_KEIL_REGS (type));
+                  if (FUNC_KEIL_SPAN (type))
+                    dbuf_printf (dbuf, ",%u", FUNC_KEIL_SPAN (type));
+                  dbuf_append_str (dbuf, FUNC_KEIL_REVERSE (type) ? ",__keil_reverse)" :
+                                   FUNC_KEIL_NOHOME (type) ? ",__keil_nohome)" : ")");
+                }
               if (FUNC_ACALL (type))
                 dbuf_append_str (dbuf, " __acall");
               if (FUNC_KEIL_IMPORT (type))

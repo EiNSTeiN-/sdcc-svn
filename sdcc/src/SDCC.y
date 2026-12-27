@@ -68,12 +68,19 @@ value *cenum = NULL;        /* current enumeration  type chain*/
 bool uselessDecl = TRUE;
 
 static sym_link *
-keilParams (int space, ast *base, ast *registers)
+keilParams (int space, ast *base, ast *registers, ast *span)
 {
   sym_link *attr = newLink (SPECIFIER);
   unsigned long address = ulFromVal (constExprValue (base, true));
   unsigned long count = registers ? ulFromVal (constExprValue (registers, true)) : 1;
 
+  if (span)
+    {
+      unsigned long size = ulFromVal (constExprValue (span, true));
+      if (!size || size > 65536)
+        werror (E_C51_INTERFACE, "__keil_params requires a positive block size up to 65536");
+      FUNC_KEIL_SPAN (attr) = size;
+    }
   if (address > 0xffff || count > 3)
     werror (E_C51_INTERFACE, "__keil_params requires a 16-bit address and 0 to 3 register arguments");
   FUNC_KEIL_SPACE (attr) = space;
@@ -2237,13 +2244,19 @@ function_attributes
                         FUNC_ISKEIL($$) = 1;
                      }
    |  KEIL_PARAMS '(' constant_expr ')'
-                     { $$ = keilParams (S_XDATA, $3, NULL); }
+                     { $$ = keilParams (S_XDATA, $3, NULL, NULL); }
    |  KEIL_PARAMS '(' keil_space ',' constant_expr ',' constant_expr ')'
-                     { $$ = keilParams ($3, $5, $7); }
+                     { $$ = keilParams ($3, $5, $7, NULL); }
    |  KEIL_PARAMS '(' keil_space ',' constant_expr ',' constant_expr ',' KEIL_REVERSE ')'
-                     { $$ = keilParams ($3, $5, $7); FUNC_KEIL_REVERSE ($$) = 1; }
+                     { $$ = keilParams ($3, $5, $7, NULL); FUNC_KEIL_REVERSE ($$) = 1; }
    |  KEIL_PARAMS '(' keil_space ',' constant_expr ',' constant_expr ',' KEIL_NOHOME ')'
-                     { $$ = keilParams ($3, $5, $7); FUNC_KEIL_NOHOME ($$) = 1; }
+                     { $$ = keilParams ($3, $5, $7, NULL); FUNC_KEIL_NOHOME ($$) = 1; }
+   |  KEIL_PARAMS '(' keil_space ',' constant_expr ',' constant_expr ',' constant_expr ')'
+                     { $$ = keilParams ($3, $5, $7, $9); }
+   |  KEIL_PARAMS '(' keil_space ',' constant_expr ',' constant_expr ',' constant_expr ',' KEIL_REVERSE ')'
+                     { $$ = keilParams ($3, $5, $7, $9); FUNC_KEIL_REVERSE ($$) = 1; }
+   |  KEIL_PARAMS '(' keil_space ',' constant_expr ',' constant_expr ',' constant_expr ',' KEIL_NOHOME ')'
+                     { $$ = keilParams ($3, $5, $7, $9); FUNC_KEIL_NOHOME ($$) = 1; }
    |  KEIL_BANK '(' constant_expr ')'
                      { $$ = keilBank ($3, NULL); }
    |  KEIL_BANK '(' constant_expr ',' constant_expr ')'

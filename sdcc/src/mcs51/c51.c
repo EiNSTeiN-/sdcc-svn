@@ -48,7 +48,7 @@ c51Interfaces (FILE *of)
           for (arg = FUNC_ARGS (t); arg; arg = arg->next)
             size += getSize (arg->type);
           fprintf (of, ";!C51 reserve %c %u %u\n",
-                   FUNC_KEIL_SPACE (t) == S_XDATA ? 'X' : 'I', FUNC_KEIL_BASE (t), size);
+                   FUNC_KEIL_SPACE (t) == S_XDATA ? 'X' : 'I', FUNC_KEIL_BASE (t), FUNC_KEIL_SPAN (t) ? FUNC_KEIL_SPAN (t) : size);
         }
       if (FUNC_KEIL_GATE (t) && FUNC_HASBODY (t))
         fprintf (of, ";!C51 bank %u %u\n", FUNC_KEIL_BANK (t), FUNC_KEIL_TAGGED (t));
@@ -58,6 +58,8 @@ c51Interfaces (FILE *of)
         fprintf (of, ";!C51 import %s %u\n", sym->rname, FUNC_KEIL_ENTRY (t));
       fprintf (of, ";!C51 abi %s %u/%u/%u/%u/", sym->rname, FUNC_KEIL_SPACE (t),
                FUNC_KEIL_BASE (t), FUNC_KEIL_REGS (t), FUNC_CARRY_ZERO (t));
+      if (FUNC_KEIL_SPAN (t))
+        fprintf (of, "span%u/", FUNC_KEIL_SPAN (t));
       if (FUNC_KEIL_NOHOME (t))
         fprintf (of, "nohome/");
       if (FUNC_KEIL_REVERSE (t))
