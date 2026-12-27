@@ -193,6 +193,28 @@ def execute(cwd, sim, setup, start, stop, bank, initial, extra=()):
 BANKS = "0x90,0x30,0x8000,0x1800,0x35,0x80"
 
 
+def bank_chips(data):
+    # Decode the chip contents from the linker's HEX. Use distinct physical
+    # chips at the same PC. Only writes to the selector switch the decoder.
+    chips = [
+        "memory create chip page1 32768 8",
+        "memory create chip page2 32768 8",
+        "memory create chip page3 32768 8",
+        "memory create banker sfr 0x90 0x30 rom 0x8000 0xffff",
+        "memory create bank rom 0x8000 0 rom_chip 0x8000",
+        "memory create bank rom 0x8000 1 page1 0",
+        "memory create bank rom 0x8000 2 page2 0",
+        "memory create bank rom 0x8000 3 page3 0",
+    ]
+    for page in (1, 2, 3):
+        start = (page << 16) + 0x8000
+        content = bytes(data[a] for a in sorted(data) if a >> 16 == page)
+        expect(content, bytes(data[start+i] for i in range(len(content))), "contiguous window")
+        for i in range(0, len(content), 32):
+            chips.append(f"set mem page{page} {i} " + " ".join(map(str, content[i:i+32])))
+    return chips
+
+
 def check_banks(cwd, cc, sim, flags):
     addr = compile_objects(cwd, cc, [*flags, "--keil-banks", BANKS], ("banks", "gates"))
     data = image(cwd)
@@ -201,24 +223,8 @@ def check_banks(cwd, cc, sim, flags):
     expect(addr["outer"], 0x1800, "first common gate")
     table = bytes(data[addr["table"]+i] for i in range(4))
     expect(table, addr["leaf"].to_bytes(2, "big") + b"\x23\x45", "CODE callbacks")
-    # Decode the chip contents from the linker's HEX. Use distinct physical
-    # chips at the same PC. Only writes to the selector switch the decoder.
-    chips = [
-        "memory create chip page1 32768 8",
-        "memory create chip page2 32768 8",
-        "memory create banker sfr 0x90 0x30 rom 0x8000 0xffff",
-        "memory create bank rom 0x8000 0 rom_chip 0x8000",
-        "memory create bank rom 0x8000 1 page1 0",
-        "memory create bank rom 0x8000 2 page2 0",
-        "memory create bank rom 0x8000 3 rom_chip 0x8000",
-        "set mem rom 0x2345 0x0f 0x22",  # existing INC R7 / RET entry
-    ]
-    for page in (1, 2):
-        start = (page << 16) + 0x8000
-        content = bytes(data[a] for a in sorted(data) if a >> 16 == page)
-        expect(content, bytes(data[start+i] for i in range(len(content))), "contiguous window")
-        for i in range(0, len(content), 32):
-            chips.append(f"set mem page{page} {i} " + " ".join(map(str, content[i:i+32])))
+    chips = bank_chips(data)
+    chips.append("set mem rom 0x2345 0x0f 0x22")  # existing INC R7 / RET entry
     for bank in range(4):
         x = (5 - 7*bank) & 255
         page = 1 + bank
@@ -241,6 +247,48 @@ def check_banks(cwd, cc, sim, flags):
                             ["dump /h iram 0x35 0x35 1", "dump /h sfr 0x90 0x90 1"])
         expect((regs[7], dump(out, 0x35, 1)[0], dump(out, 0x90, 1)[0]),
                (x ^ 0x2c, old, latch), "ACC argument and result across a gate")
+
+
+def check_combined(cwd, cc, sim, flags):
+    """Follow one publication through three banks and two nested returns."""
+    from overlays import layout
+    opts = [*flags, "--keil-overlays", "--keil-banks", BANKS, "--xram-loc", "0x49fb"]
+    # Exercise the frame pointer as well as the omitted-frame builds.
+    frame_pointer = "--stack-auto" in flags and "--no-peep" in flags
+    if frame_pointer and "--fomit-frame-pointer" in opts:
+        opts.remove("--fomit-frame-pointer")
+    addr = compile_objects(cwd, cc, opts, ("combined",))
+    if frame_pointer and addr["bp"] < 0x20:
+        raise AssertionError("frame pointer overlaps a register bank")
+    frames, _ = layout(cwd)
+    if "--stack-auto" not in flags and "--model-medium" not in flags:
+        space = "X" if "--model-large" in flags else "D"
+        left = frames[space, "combined:_left"]
+        expect(left, frames[space, "combined:_right"], "combined sibling overlay")
+        expect(left[3], "shared", "combined sharing policy")
+        groups = {frames[space, "combined:_" + name][2] for name in ("left", "submit", "work")}
+        expect(len(groups), 3, "independent nested frames")
+    chips = bank_chips(image(cwd))
+    for bank in range(4):
+        n = (0xff - bank * 0x47) & 255
+        page = bank + 1
+        old = 0x80 | ((3 - bank) << 4) | page
+        initial, setup = registers(bank, addr["stop"], {7: n})
+        setup += [f"set mem sfr 0x90 {old}", "set mem iram 0x35 0x84",
+                  "set mem xram 0x42fe 1 0x46 0x15 0xee", "set mem xram 0x4615 0x42",
+                  "set mem xram 0x4639 0x59", "set mem xram 0x4a06 0x5a 0x86"]
+        out, regs = execute(cwd, sim, chips + setup, addr["submit"], addr["stop"], bank, initial, [
+            "dump /h xram 0x42fe 0x4301 4", "dump /h xram 0x4451 0x4459 9",
+            "dump /h xram 0x48ff 0x4900 2", "dump /h xram 0x49fc 0x4a07 12",
+            "dump /h iram 0x35 0x35 1", "dump /h sfr 0x90 0x90 1"])
+        expect(dump(out, 0x42fe, 4), bytes.fromhex("01 01 46 15"), "overlapping snapshot")
+        expect(dump(out, 0x48ff, 2), bytes.fromhex("ab cd"), "word via DPTR and R6:R7")
+        block = bytes.fromhex("01 46 15 01 46 39 ab cd") + addr["finish"].to_bytes(2, "big")
+        expect(dump(out, 0x49fc, 12), block + bytes.fromhex("5a 86"), "block, callback and scratch")
+        expect(dump(out, 0x4451, 9), bytes([0x9e, 0xa0 | page, 0x62, 0xb0 | page, 0x73,
+                                           0xa0 | page, 0x62, 0x90 | page, 0x51]), "nested callback")
+        expect((dump(out, 0x90, 1)[0], dump(out, 0x35, 1)[0]), (old, 0x84), "caller bank")
+        expect(regs[7], 0x9e ^ ((n+2) & 255) ^ (n ^ 0x3a), "locals across nested calls")
 
 
 def check_bank_errors(cwd, cc, stock):

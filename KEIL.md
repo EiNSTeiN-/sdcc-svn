@@ -875,6 +875,36 @@ Both references to `_left_PARM_2` and `_right_PARM_2` resolve to `MOV DPTR,#0x41
 
 Include all interrupt paths and fixed allocations in the link. Check external assembly, absolute calls, callbacks constructed from numeric addresses and concurrent entry points separately. They can hide calls or RAM use from the graph. The [simulator checks](sdcc/support/keil/overlays.py) exercise the linked examples and failure cases.
 
+### Register banks and stack frames
+
+The frame pointer is a DATA object even when locals use the stack. In the small model with `--stack-auto` and a frame pointer, the [combined example](sdcc/support/keil/combined.c) places `_bp` at 08h by default. That is also R0 of register bank 1. An IDATA store starting at 05h can overwrite it on its fourth byte. In this example `--keil-overlays` reserves 00h through 1fh and moves `_bp` to 20h. To keep ordinary DATA outside the bit-addressable area as well, use `--data-loc 0x30`. Check the map for `_bp`, absolute objects and the stack before exercising register aliases.
+
+## Combining all five features
+
+The [combined test](sdcc/support/keil/combined.c) exercises the complete call sequence in three CODE banks. Run `check.py` to execute it on the simulated 8052. To inspect the large-model assembly and map separately, start in the repository root with `prefix` set as in [Building and testing](#building-and-testing).
+
+```sh
+src="$PWD/sdcc/support/keil"
+mkdir -p combined-test
+cd combined-test
+"$prefix/bin/sdcc" -mmcs51 --model-large --std-sdcc11 --opt-code-size \
+    --keil-data --keil-helpers --keil-overlays --xram-loc 0x49fb \
+    --keil-banks 0x90,0x30,0x8000,0x1800,0x35,0x80 \
+    -o combined.ihx "$src/combined.c"
+grep '^C51 ' combined.map
+```
+
+The simulator enters `submit` in bank 1 with a return address on the stack. Its two sequential calls to `left` and `right` share six bytes at 4a08h. The caller keeps its own array at 4a13h. The central expressions are
+
+```c
+previous = _keil_gptrmove(&slots[1], &slots[0]);
+trace[0] = work(previous, &input, 0xabcd, finish);
+```
+
+1. At 42feh, the overlapping move changes `01 46 15 ee` to `01 01 46 15`. The original pointer to XDATA 4615h reaches `work` in R3:R2:R1.
+2. The caller and bank 2 callee together fill the fixed block at 49fch with `01 46 15 01 46 39 ab cd 18 00`. The final word is the common entry for `finish`. The last two reserved bytes remain untouched.
+3. The direct word store writes `ab cd` at 48ffh and 4900h and sets carry. The callback enters bank 3 and returns `59h + 3` in ACC. Adding the saved byte 42h yields 9eh in R7. The test checks the selector and marker in banks 2, 3, 2 and 1, then checks the original caller's bank and the result computed from the two surviving locals.
+
 ## Integration limits
 
 The [independent fixtures](sdcc/support/keil/) check actual bytes and the ordered accesses. The snapshot test covers identical and disjoint slots. Another test stores through a pointer that aliases the destination slot's low byte and requires reloading the slot before the next read. Use [byte-range moves](#overlapping-slots) for overlapping slots. Keep explicit handling for special hardware register layouts and sequences whose observable side effects go beyond ordinary C operations. Check the generated code when an interrupt can intervene between bytes. The tests do not certify arbitrary library calls, device-specific bank-switch hardware, exact instruction counts or whole firmware images.
