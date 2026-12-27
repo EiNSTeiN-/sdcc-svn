@@ -284,6 +284,8 @@ struct options
     int tini_libid;             /* library ID for TINI */
     int protect_sp_update;      /* DS390 - will disable interrupts during ESP:SP updates */
     int parms_in_bank1;         /* DS390 - use reg bank1 to pass parameters */
+    int keil_gptr;              /* MCS51 - C51 generic pointers only */
+    int keil_data;               /* MCS51 - C51 data layout and generic pointer tags */
     int stack_size;             /* MCS51/DS390 - Tells the linker to allocate this space for stack */
     int acall_ajmp;             /* MCS51 - Use acall/ajmp instead of lcall/ljmp */
     int no_ret_without_call;    /* MCS51 - Do not use ret independent of acall/lcall */

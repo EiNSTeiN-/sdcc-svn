@@ -49,6 +49,8 @@ static OPTION _mcs51_options[] =
     { 0, OPTION_MEDIUM_MODEL, NULL, "external paged data space is used"},
     { 0, OPTION_LARGE_MODEL, NULL, "external data space is used"},
     { 0, OPTION_HUGE_MODEL, NULL, "functions are banked, data in external space"},
+    { 0, "--keil-generic-pointers", &options.keil_gptr, "use C51 generic pointers with SDCC scalar order" },
+    { 0, "--keil-data", &options.keil_data, "use C51 data layout, generic pointers and matching libraries" },
     { 0, OPTION_STACK_SIZE,  &options.stack_size, "Tells the linker to allocate this space for stack", CLAT_INTEGER },
     { 0, "--parms-in-bank1", &options.parms_in_bank1, "use Bank1 for parameter passing"},
     { 0, "--acall-ajmp",     &options.acall_ajmp, "Use acall/ajmp instead of lcall/ljmp" },
@@ -166,6 +168,21 @@ _mcs51_parseOptions (int *pargc, char **argv, int *i)
 static void
 _mcs51_finaliseOptions (void)
 {
+  if (options.keil_data)
+    {
+      options.keil_gptr = 1;
+      port->little_endian = FALSE;
+      addSet (&preArgvSet, Safe_strdup ("-D__SDCC_KEIL_DATA=1"));
+    }
+  if (options.keil_gptr)
+    {
+      port->gp_tags.tag_far = 0x01;
+      port->gp_tags.tag_near = 0x00;
+      port->gp_tags.tag_xstack = 0xfe;
+      port->gp_tags.tag_code = 0xff;
+      addSet (&preArgvSet, Safe_strdup ("-D__SDCC_KEIL_GENERIC_POINTERS=1"));
+    }
+
   if (options.noXinitOpt)
     port->genXINIT=0;
 
@@ -197,7 +214,7 @@ _mcs51_finaliseOptions (void)
     addSet(&preArgvSet, Safe_strdup("-DSDCC_PARMS_IN_BANK1"));
 
   /* mcs51 has an assembly coded float library that's almost always reentrant */
-  if (!options.useXstack)
+  if (!options.useXstack && !options.keil_gptr)
     options.float_rent = 1;
 
   if (options.omitFramePtr)
@@ -778,6 +795,12 @@ get_model (void)
     index += 2;
   if (options.useXstack)
     index += 1;
+  if (options.keil_data || options.keil_gptr)
+    {
+      static char model[40];
+      snprintf (model, sizeof (model), options.keil_data ? "keil-%s" : "keil-gp-%s", models[index]);
+      return model;
+    }
   return models[index];
 }
 

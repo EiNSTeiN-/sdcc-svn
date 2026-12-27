@@ -844,8 +844,13 @@ printGPointerType (struct dbuf_s *oBuf, const char *iname, const char *oname, in
     }
   else
     {
-      _printPointerType (oBuf, iname, size);
-      dbuf_printf (oBuf, ",#0x%02x\n", byte);
+      if (options.keil_gptr)
+        dbuf_printf (oBuf, "\t.byte #0x%02x, (%s >> 8), %s\n", byte, iname, iname);
+      else
+        {
+          _printPointerType (oBuf, iname, size);
+          dbuf_printf (oBuf, ",#0x%02x\n", byte);
+        }
     }
 }
 
@@ -1596,21 +1601,22 @@ printIvalCharPtr (symbol * sym, sym_link * type, value * val, struct dbuf_s *oBu
             dbuf_tprintf (oBuf, "\t.byte %s,%s\n", aopLiteral (val, 1), aopLiteral (val, 0));
           break;
         case 3:
-          if (IS_GENPTR (type) && GPTRSIZE > FARPTRSIZE && floatFromVal (val) != 0)
+          if (IS_GENPTR (type) && GPTRSIZE > FARPTRSIZE &&
+              (floatFromVal (val) != 0 || (options.keil_gptr && IS_PTR (val->type) && !IS_GENPTR (val->type))))
             {
               if (!IS_PTR (val->type) && !IS_FUNC (val->type))
                 {
                   // non-zero mcs51 generic pointer
                   werrorfl (sym->fileDef, sym->lineDef, W_LITERAL_GENERIC);
                 }
-              if (port->little_endian)
+              if (port->little_endian && !options.keil_gptr)
                 dbuf_printf (oBuf, "\t.byte %s,%s,%s\n", aopLiteral (val, 0), aopLiteral (val, 1), aopLiteralGptr (sym->name, val));
               else
                 dbuf_printf (oBuf, "\t.byte %s,%s,%s\n", aopLiteralGptr (sym->name, val), aopLiteral (val, 1), aopLiteral (val, 0));
             }
           else
             {
-              if (port->little_endian)
+              if (port->little_endian && !options.keil_gptr)
                 dbuf_printf (oBuf, "\t.byte %s,%s,%s\n", aopLiteral (val, 0), aopLiteral (val, 1), aopLiteral (val, 2));
               else
                 dbuf_printf (oBuf, "\t.byte %s,%s,%s\n", aopLiteral (val, 2), aopLiteral (val, 1), aopLiteral (val, 0));
@@ -1722,6 +1728,12 @@ printIvalPtr (symbol *sym, sym_link *type, initList *ilist, struct dbuf_s *oBuf)
           break;
         case 3:
           dbuf_printf (oBuf, "; generic printIvalPtr\n");
+          if (options.keil_gptr && IS_GENPTR (type) && !IS_FUNCPTR (type))
+            {
+              dbuf_printf (oBuf, "\t.byte %s,%s,%s\n",
+                           aopLiteralGptr (sym->name, val), aopLiteral (val, 1), aopLiteral (val, 0));
+              break;
+            }
           if (port->little_endian)
             dbuf_printf (oBuf, "\t.byte %s,%s", aopLiteral (val, 0), aopLiteral (val, 1));
           else
@@ -2372,6 +2384,10 @@ glue (void)
         fprintf (asmFile, " --no-reg-params");
       if (options.parms_in_bank1)
         fprintf (asmFile, " --parms-in-bank1");
+      if (options.keil_data)
+        fprintf (asmFile, " --keil-data");
+      else if (options.keil_gptr)
+        fprintf (asmFile, " --keil-generic-pointers");
       if (options.all_callee_saves)
         fprintf (asmFile, " --all-callee-saves");
       fprintf (asmFile, "\n");

@@ -20,6 +20,10 @@ OBJ = crtstart.rel crtxinit.rel crtxclear.rel crtclear.rel \
 
 LIB = mcs51.lib
 
+ifneq ($(filter keil-%,$(PORT)),)
+OBJ := $(filter-out gptr_cmp.rel,$(OBJ)) keil_gptr.rel
+endif
+
 CC = $(SCC)
 AS = $(SAS)
 ASFLAGS = -plosgff

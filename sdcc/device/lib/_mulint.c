@@ -208,7 +208,7 @@ __mulint_PARM_2:
 
 #else
 
-#if defined(__SDCC_hc08) || defined(__SDCC_s08) || defined(__SDCC_stm8)
+#if defined(__SDCC_hc08) || defined(__SDCC_s08) || defined(__SDCC_stm8) || defined(__SDCC_KEIL_DATA)
 // Big-endian
 union uu {
 	struct { unsigned char hi, lo ;} s;

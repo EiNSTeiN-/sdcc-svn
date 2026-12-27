@@ -2795,6 +2795,11 @@ packRegsForAccUse (iCode * ic)
 {
   iCode *uic;
 
+  /* The pair A:B keeps the low byte in A. A high-first MOVX store
+     would overwrite it while moving B through the accumulator. */
+  if (options.keil_data && getSize (operandType (IC_RESULT (ic))) > 1)
+    return;
+
   /* if this is an aggregate, e.g. a one byte char array */
   if (IS_AGGREGATE (operandType (IC_RESULT (ic))))
     return;

@@ -1381,6 +1381,40 @@ aopGetUsesAcc (operand * oper, int offset)
     }
 }
 
+/* Arithmetic, registers, spills and SDCC's register arguments use byte
+ * zero for the least significant byte. Only a C object in memory changes
+ * order. An indirect access walks the object in increasing address order,
+ * so the same permutation selects the corresponding register byte. */
+static bool
+objectInC51Order (operand *op)
+{
+  return options.keil_data || (options.keil_gptr && IS_GENPTR (operandType (op)) && !IS_FUNCPTR (operandType (op)));
+}
+
+static int
+objectByte (operand *op, int byte)
+{
+  return objectInC51Order (op) ? AOP_SIZE (op) - 1 - byte : byte;
+}
+
+static bool
+isKeilObject (operand *op)
+{
+  if (AOP_SIZE (op) <= 1 || !IS_TRUE_SYMOP (op) || !objectInC51Order (op))
+    return FALSE;
+  switch (AOP_TYPE (op))
+    {
+    case AOP_DIR:
+      return SPEC_SCLS (getSpec (operandType (op))) != S_SFR;
+    case AOP_R0:
+    case AOP_R1:
+    case AOP_DPTR:
+      return TRUE;
+    default:
+      return FALSE;
+    }
+}
+
 /*-------------------------------------------------------------------*/
 /* aopGet - for fetching value of the aop                            */
 /*-------------------------------------------------------------------*/
@@ -1416,6 +1450,8 @@ aopGet (operand * oper, int offset, bool bit16, bool dname)
     }
   else
     {
+      if (isKeilObject (oper))
+        offset = objectByte (oper, offset);
       /* depending on type */
       switch (aop->type)
         {
@@ -1633,6 +1669,9 @@ aopPut (operand * result, const char *s, int offset)
       werror (E_INTERNAL_ERROR, __FILE__, __LINE__, "aopPut got offset > aop->size");
       exit (EXIT_FAILURE);
     }
+
+  if (isKeilObject (result))
+    offset = objectByte (result, offset);
 
   /* will assign value to value */
   /* depending on where it is ofcourse */
@@ -1986,7 +2025,7 @@ toBoolean (operand * oper)
       AccUsed |= aopGetUsesAcc (oper, offset++);
     }
 
-  if (opIsGptr (oper))
+  if (opIsGptr (oper) && !options.keil_gptr)
     {
       /* assumes that banks never map to address 0x0000
          so it suffices to check dptr part only and ignore b */
@@ -2768,7 +2807,7 @@ genXpush (iCode * ic)
 
   while (offset < size)
     {
-      MOVA (aopGet (IC_LEFT (ic), offset++, FALSE, FALSE));
+      MOVA (aopGet (IC_LEFT (ic), objectByte (IC_LEFT (ic), offset++), FALSE, FALSE));
       emitcode ("movx", "@%s,a", r->name);
       emitcode ("inc", "%s", r->name);
     }
@@ -2829,7 +2868,7 @@ genIpush (iCode * ic)
   prev = Safe_strdup ("");
   while (size--)
     {
-      const char *l = aopGet (IC_LEFT (ic), offset++, FALSE, TRUE);
+      const char *l = aopGet (IC_LEFT (ic), objectByte (IC_LEFT (ic), offset++), FALSE, TRUE);
       if (AOP_TYPE (IC_LEFT (ic)) != AOP_REG && AOP_TYPE (IC_LEFT (ic)) != AOP_DIR)
         {
           if (!EQ (l, prev) || *l == '@')
@@ -3951,7 +3990,10 @@ genFunction (iCode * ic)
           D (emitcode (";", "genReceive"));
           for (ofs = 0; ofs < sym->recvSize; ofs++)
             {
-              emitpush (fReturn[ofs]);
+              /* This fast path bypasses aopPut. A parameter whose
+                 address can be taken must have its object layout. */
+              bool reverse = IS_TRUE_SYMOP (IC_RESULT (ric)) && objectInC51Order (IC_RESULT (ric));
+              emitpush (fReturn[reverse ? sym->recvSize - 1 - ofs : ofs]);
               _G.stack.pushed--; /* cancel out pushed++ from emitpush()*/
             }
           stackAdjust -= sym->recvSize;
@@ -10029,7 +10071,7 @@ genDataPointerGet (operand * left, operand * result, iCode * ic)
         {
           dbuf_append_str (&dbuf, l);
         }
-      aopPut (result, dbuf_c_str (&dbuf), offset++);
+      aopPut (result, dbuf_c_str (&dbuf), objectByte (result, offset++));
       dbuf_destroy (&dbuf);
     }
 
@@ -10122,7 +10164,7 @@ genNearPointerGet (operand * left, operand * result, iCode * ic, iCode * pi, iCo
             {
               emitcode ("mov", "a,@%s", rname);
               if (!ifx)
-                aopPut (result, "a", offset);
+                aopPut (result, "a", objectByte (result, offset));
             }
           else
             {
@@ -10130,7 +10172,7 @@ genNearPointerGet (operand * left, operand * result, iCode * ic, iCode * pi, iCo
 
               dbuf_init (&dbuf, 128);
               dbuf_printf (&dbuf, "@%s", rname);
-              aopPut (result, dbuf_c_str (&dbuf), offset);
+              aopPut (result, dbuf_c_str (&dbuf), objectByte (result, offset));
               dbuf_destroy (&dbuf);
             }
           offset++;
@@ -10232,7 +10274,7 @@ genPagedPointerGet (operand * left, operand * result, iCode * ic, iCode * pi, iC
         {
           emitcode ("movx", "a,@%s", rname);
           if (!ifx)
-            aopPut (result, "a", offset);
+            aopPut (result, "a", objectByte (result, offset));
 
           offset++;
 
@@ -10309,7 +10351,7 @@ genFarPointerGet (operand * left, operand * result, iCode * ic, iCode * pi, iCod
         {
           emitcode ("movx", "a,@dptr");
           if (!ifx)
-            aopPut (result, "a", offset++);
+            aopPut (result, "a", objectByte (result, offset++));
           if (size || pi)
             emitcode ("inc", "dptr");
         }
@@ -10362,7 +10404,7 @@ genCodePointerGet (operand * left, operand * result, iCode * ic, iCode * pi, iCo
           emitcode ("clr", "a");
           emitcode ("movc", "a,@a+dptr");
           if (!ifx)
-            aopPut (result, "a", offset++);
+            aopPut (result, "a", objectByte (result, offset++));
           if (size || pi)
             emitcode ("inc", "dptr");
         }
@@ -10416,7 +10458,7 @@ genGenPointerGet (operand * left, operand * result, iCode * ic, iCode * pi, iCod
         {
           emitcode ("lcall", "__gptrget");
           if (!ifx)
-            aopPut (result, "a", offset++);
+            aopPut (result, "a", objectByte (result, offset++));
           if (size || pi)
             emitcode ("inc", "dptr");
         }
@@ -10772,7 +10814,7 @@ genDataPointerSet (operand * right, operand * result, iCode * ic)
   aopOp (right, ic, FALSE);
 
   size = max (AOP_SIZE (right), AOP_SIZE (result));
-  if ((size > 1) && IS_OP_LITERAL (right))
+  if (!objectInC51Order (right) && (size > 1) && IS_OP_LITERAL (right))
     {
       genLiteralAssign (result, right, size, litPut);
     }
@@ -10789,7 +10831,7 @@ genDataPointerSet (operand * right, operand * result, iCode * ic)
             dbuf_printf (&dbuf, "(%s + %d)", l, offset);
           else
             dbuf_append_str (&dbuf, l);
-          emitcode ("mov", "%s,%s", dbuf_c_str (&dbuf), aopGet (right, offset, FALSE, FALSE));
+          emitcode ("mov", "%s,%s", dbuf_c_str (&dbuf), aopGet (right, objectByte (right, offset), FALSE, FALSE));
           dbuf_destroy (&dbuf);
         }
       Safe_free (l);
@@ -10879,7 +10921,7 @@ genNearPointerSet (operand * right, operand * result, iCode * ic, iCode * pi)
 
       while (size--)
         {
-          const char *l = aopGet (right, offset, FALSE, TRUE);
+          const char *l = aopGet (right, objectByte (right, offset), FALSE, TRUE);
           if ((*l == '@') || (EQ (l, "acc")))
             {
               MOVA (l);
@@ -10988,7 +11030,7 @@ genPagedPointerSet (operand * right, operand * result, iCode * ic, iCode * pi)
 
       while (size--)
         {
-          MOVA (aopGet (right, offset, FALSE, TRUE));
+          MOVA (aopGet (right, objectByte (right, offset), FALSE, TRUE));
           emitcode ("movx", "@%s,a", rname);
           if (size || pi)
             emitcode ("inc", "%s", rname);
@@ -11054,7 +11096,7 @@ genFarPointerSet (operand * right, operand * result, iCode * ic, iCode * pi)
 
       while (size--)
         {
-          MOVA (aopGet (right, offset, FALSE, FALSE));
+          MOVA (aopGet (right, objectByte (right, offset), FALSE, FALSE));
           if (offset++ > 0)
             emitcode ("inc", "dptr");
           emitcode ("movx", "@dptr,a");
@@ -11102,7 +11144,7 @@ genGenPointerSet (operand * right, operand * result, iCode * ic, iCode * pi)
 
       while (size--)
         {
-          MOVA (aopGet (right, offset++, FALSE, FALSE));
+          MOVA (aopGet (right, objectByte (right, offset++), FALSE, FALSE));
           emitcode ("lcall", "__gptrput");
           if (size || pi)
             emitcode ("inc", "dptr");
@@ -11393,6 +11435,13 @@ genAssign (iCode * ic)
   /* bit variables done */
   /* general case */
 
+  if (isKeilObject (result) || isKeilObject (right))
+    {
+      for (offset = AOP_SIZE (result) - 1; offset >= 0; --offset)
+        aopPut (result, aopGet (right, offset, FALSE, FALSE), offset);
+      goto release;
+    }
+
   size = getDataSize (result);
 
   if ((size > 1) && (AOP_TYPE (result) != AOP_REG) &&   /* for registers too? (regression test passes) */
@@ -11635,6 +11684,16 @@ genCast (iCode * ic)
                   /* we have to go by the storage class */
                   p_type = PTR_TYPE (SPEC_OCLS (etype));
                 }
+            }
+
+          if (isKeilObject (result) && IS_GENPTR (ctype) && p_type != GPOINTER)
+            {
+              char tag[8];
+              snprintf (tag, sizeof (tag), "#0x%02x", pointerTypeToGPByte (p_type, NULL, NULL));
+              aopPut (result, tag, GPTRSIZE - 1);
+              for (offset = GPTRSIZE - 2; offset >= 0; --offset)
+                aopPut (result, aopGet (right, offset, FALSE, FALSE), offset);
+              goto release;
             }
 
           /* the first two bytes are known */

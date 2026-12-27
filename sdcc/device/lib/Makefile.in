@@ -152,6 +152,13 @@ OBJECTS_LONG = $(SOURCES_LONG:%.c=$(PORT)/%.rel)
 OBJECTS_LONGLONG = $(SOURCES_LONGLONG:%.c=$(PORT)/%.rel)
 OBJECTS_SDCC = $(SOURCES_SDCC:%.c=$(PORT)/%.rel)
 
+ifneq ($(filter keil-%,$(PORT)),)
+# The C51 dispatcher lives in the model-specific mcs51 archive. Use C
+# implementations where the hand-written assembly assumes SDCC layout.
+OBJECTS_SDCC = $(filter-out $(PORT)/_gptrget.rel $(PORT)/_gptrgetc.rel $(PORT)/_gptrput.rel,$(SOURCES_SDCC:%.c=$(PORT)/%.rel))
+CPPFLAGS += -D_SDCC_NO_ASM_LIB_FUNCS
+endif
+
 OBJECTS = $(OBJECTS_FLOAT) $(OBJECTS_INT) $(OBJECTS_LONG) $(OBJECTS_LONGLONG) $(OBJECTS_SDCC)
 
 XA51_FLOAT = $(COMMON_FLOAT)
@@ -285,6 +292,17 @@ objects:
 	$(MAKE) port-specific-objects
 	$(MAKE) $(LIB_FILES)
 	$(MAKE) clean_intermediate
+
+# Deliberately opt in. Keep the stock and C51 objects in disjoint trees.
+KEIL_MODELS ?= small medium large huge small-stack-auto large-stack-auto
+.PHONY: keil-mcs51
+keil-mcs51:
+	@set -e; for model in $(KEIL_MODELS); do \
+	  flags="--model-$${model%-stack-auto}"; \
+	  case $$model in *-stack-auto) flags="$$flags --stack-auto";; esac; \
+	  $(MAKE) MODELFLAGS="--keil-generic-pointers $$flags" PORT=keil-gp-$$model objects; \
+	  $(MAKE) MODELFLAGS="--keil-data $$flags" PORT=keil-$$model objects; \
+	done
 
 models:
 	if grep '^mcs51$$' $(top_builddir)/ports.build > /dev/null; then \
@@ -520,9 +538,13 @@ $(PORT):
 	mkdir -p $(PORT)
 
 port-specific-objects:
+ifneq ($(filter keil-%,$(PORT)),)
+	$(MAKE) -C mcs51 PORT=$(PORT)
+else
 	-if [ -f $(PORT)/Makefile ]; then \
 	  $(MAKE) -C $(PORT) PORT=$(PORT); \
 	fi
+endif
 
 port-specific-objects-pic16:
 	-if [ -f $(PORT)/Makefile ]; then \
@@ -711,6 +733,10 @@ include $(srcdir)/clean.mk
 # --------
 
 .SUFFIXES: .rel .o
+
+ifneq ($(filter keil-%,$(PORT)),)
+$(OBJECTS): $(CC)
+endif
 
 $(PORT)/%$(OEXT): %.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
