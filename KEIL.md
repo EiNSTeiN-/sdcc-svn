@@ -14,6 +14,7 @@ Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com
 | Carry a zero indicator alongside a register value | Observe the active pair, carry, flags and byte order | Implemented with `__keil __carry_zero` |
 | Generate calls to C51 pointer primitives | Check slot transfers, live pointers and ordered post-add | Implemented with `--keil-helpers` |
 | Keep short register-only functions compact | Check complete entries for an accumulator read, a mask and merge, and tail calls | Implemented for the expressions below |
+| Link a consistent runtime | Compare arithmetic, floats and memory operations against independent expectations | Covered by the runtime fixture in all six builds |
 | Qualify each firmware build | Check its layout, addresses, calling convention, linked size and observations | Per consumer |
 
 ## Building and testing
@@ -28,6 +29,8 @@ python3 sdcc/support/keil/check.py --cc "$prefix/bin/sdcc" --stock "$stock/bin/s
 ```
 
 `build.py` runs the checks before installing the tools. `check.py` can also run independently. Supply `--sim /path/to/s51` if needed. The tests use a simulated 8052 with 256 bytes of internal memory. They run both modes with and without peephole optimization for small, medium, large, huge, small stack-auto and large stack-auto. Huge tests remain in code bank zero.
+
+Build both the compiler and libraries after a compiler change. A runtime compiled with an older byte-order implementation can link successfully and still give incorrect arithmetic results. The [runtime fixture](sdcc/support/keil/runtime.c) exercises signed and unsigned integer operations, shifts, floating-point arithmetic and conversion, CODE-to-XDATA `memcpy`, overlapping `memmove`, `memcmp` and `strlen`. For instance, `(uint32_t)first * second` with `first = 0x83ba` and `second = 0x0123` produces 0095bc6eh. The high-first layout stores `00 95 bc 6e`, even when the library uses a directly addressed DATA union to form the partial products.
 
 ### Choosing the data layout
 

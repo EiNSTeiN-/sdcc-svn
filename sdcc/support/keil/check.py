@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 
@@ -119,6 +120,29 @@ def check_objects(cwd, cc, simulator, flags, mode):
         check_events(cwd, simulator, addr["before_update"], addr["after_update"], updates)
         reads = [("read", 0x4606), ("read", 0x4607)] * 5
         check_events(cwd, simulator, addr["before_narrow"], addr["after_narrow"], reads)
+
+
+def check_runtime(cwd, cc, simulator, flags, mode):
+    addr = compile_objects(cwd, cc, [*flags, mode], ("runtime",))
+    order = "big" if mode == "--keil-data" else "little"
+    n, k, a, b, d = 0x930421fe, 0x12345, 0x83ba, 0x123, 31044
+
+    def packed(width, *values):
+        return b"".join((v % (1 << (8*width))).to_bytes(width, order) for v in values)
+
+    expected = {
+        0x5800: packed(4, n, n*k, n//k, n%k, n >> 12, n << 9, ~n, -d, a*b),
+        0x5900: packed(2, a, a*b, a//b, a%b, -(d//b), -(d%b), 8, 0),
+        0x5a00: struct.pack(">4f" if order == "big" else "<4f", 1.25, -4.375, -2.25, -31044.0),
+        0x5b00: b"ababcdefg",
+    }
+    commands = [f"break {addr['stop']}", "step 500000"]
+    commands += [f"dump /h xram {a} {a+len(v)-1} {len(v)}" for a, v in expected.items()]
+    out = simulate(cwd, simulator, commands)
+    if not re.search(rf"Stop at 0x0*{addr['stop']:x}: .*Breakpoint", out):
+        raise AssertionError("runtime did not reach stop")
+    for a, block in expected.items():
+        expect(dump(out, a, len(block)), block, f"runtime result at {a:04x}")
 
 
 def check_mixed(cwd, cc):
@@ -390,6 +414,7 @@ def main():
                         flags.append("--no-peep")
                     print(model, mode, "peephole" if peep else "no peephole", flush=True)
                     check_objects(cwd, args.cc, args.sim, flags, mode)
+                    check_runtime(cwd, args.cc, args.sim, flags, mode)
                     if model != "huge":
                         check_registers(cwd, args.cc, args.sim, flags, mode)
                         check_registers(cwd, args.cc, args.sim, flags, mode, helpers=True)

@@ -1400,7 +1400,14 @@ objectByte (operand *op, int byte)
 static bool
 isKeilObject (operand *op)
 {
-  if (AOP_SIZE (op) <= 1 || !IS_TRUE_SYMOP (op) || !objectInC51Order (op))
+  if (AOP_SIZE (op) <= 1 || !objectInC51Order (op))
+    return FALSE;
+  /* ptrPseudoSymConvert represents a known DATA field as a spilled
+     temporary. Its psbase still names the original C object, unlike a
+     register spill into a private compiler slot. */
+  if (!IS_TRUE_SYMOP (op) &&
+      !(IS_ITEMP (op) && OP_SYMBOL (op)->isspilt && OP_SYMBOL (op)->usl.spillLoc &&
+        OP_SYMBOL (op)->usl.spillLoc->psbase))
     return FALSE;
   switch (AOP_TYPE (op))
     {
