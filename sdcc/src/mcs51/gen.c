@@ -3634,6 +3634,13 @@ genCall (iCode * ic)
   D (emitcode (";", "genCall"));
 
   dtype = operandType (IC_LEFT (ic));
+  /* A constant function pointer can arrive as a direct CALL. Read the
+     C51 convention from the pointed-to function, just as for PCALL. */
+  if (IS_FUNCPTR (dtype) && FUNC_ISKEIL (dtype->next))
+    {
+      dtype = dtype->next;
+      c51IndirectCall (dtype);
+    }
   etype = getSpec (dtype);
   /* if send set is not empty then assign */
   if (_G.sendSet)

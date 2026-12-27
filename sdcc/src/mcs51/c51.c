@@ -16,14 +16,29 @@ c51IndirectCall (sym_link *type)
     addSetIfnotP (&indirectBlocks, type);
 }
 
-static void
-c51ReserveBlock (FILE *of, sym_link *type)
+static unsigned
+c51BlockSize (const sym_link *type)
 {
   value *arg;
   unsigned size = FUNC_KEIL_SPAN (type);
   if (!size)
     for (arg = FUNC_ARGS (type); arg; arg = arg->next)
       size += getSize (arg->type);
+  return size;
+}
+
+/* A single block can be reached by name and through different pointers.
+   Keep the named ABI records, but reserve each physical range once. */
+static void
+c51ReserveBlock (FILE *of, sym_link *type, set **reserved)
+{
+  sym_link *other;
+  unsigned size = c51BlockSize (type);
+  for (other = setFirstItem (*reserved); other; other = setNextItem (*reserved))
+    if ((FUNC_KEIL_SPACE (type) == S_XDATA) == (FUNC_KEIL_SPACE (other) == S_XDATA) &&
+        FUNC_KEIL_BASE (type) == FUNC_KEIL_BASE (other) && size == c51BlockSize (other))
+      return;
+  addSet (reserved, type);
   fprintf (of, ";!C51 reserve %c %u %u\n",
            FUNC_KEIL_SPACE (type) == S_XDATA ? 'X' : 'I', FUNC_KEIL_BASE (type), size);
 }
@@ -62,14 +77,13 @@ c51Interfaces (FILE *of)
   symbol *sym;
   sym_link *block;
   bool marked = options.keil_overlays || indirectBlocks;
+  set *reserved = NULL;
   set *functions = privateInterfaces ? unionSets (privateInterfaces, publics, THROW_DEST) : publics;
 
   if (marked)
     fprintf (of, "\t.globl __sdcc_c51_v1\n;!C51 v1\n");
   if (options.keil_overlays)
     fprintf (of, ";!C51 overlays\n");
-  for (block = setFirstItem (indirectBlocks); block; block = setNextItem (indirectBlocks))
-    c51ReserveBlock (of, block);
   for (sym = setFirstItem (functions); sym; sym = setNextItem (functions))
     {
       sym_link *t = sym->type;
@@ -84,7 +98,7 @@ c51Interfaces (FILE *of)
           marked = TRUE;
         }
       if (FUNC_KEIL_SPACE (t))
-        c51ReserveBlock (of, t);
+        c51ReserveBlock (of, t, &reserved);
       if (FUNC_KEIL_GATE (t) && FUNC_HASBODY (t))
         fprintf (of, ";!C51 bank %u %u\n", FUNC_KEIL_BANK (t), FUNC_KEIL_TAGGED (t));
       if (IS_STATIC (sym->etype))
@@ -116,6 +130,9 @@ c51Interfaces (FILE *of)
         }
       fputc ('\n', of);
     }
+  for (block = setFirstItem (indirectBlocks); block; block = setNextItem (indirectBlocks))
+    c51ReserveBlock (of, block, &reserved);
+  deleteSet (&reserved);
 }
 
 /* Store the register prefix before any prologue can repurpose the

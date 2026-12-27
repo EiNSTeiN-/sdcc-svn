@@ -6,6 +6,8 @@ from check import HERE, check_events, compile_objects, dump, expect, run, simula
 
 def check_blocks(cwd, cc, sim, flags):
     addr = compile_objects(cwd, cc, flags, ("blocks", "submit"))
+    expect((cwd / "submit.rel").read_text().splitlines().count(";!C51 reserve I 64 5"),
+           1, "one reservation for direct and indirect calls to the same block")
     base = 0x52fb
     block = bytes.fromhex("01 47 32 01 41 ab 24 d5") + addr["completed"].to_bytes(2, "big")
     # Inspect the registers and slots before a single callee instruction.
@@ -180,6 +182,32 @@ void main(void)
             expect(dump(out, base, size + 3),
                    bytes([7, 9, *range(1, size - 1), 0, 19, 16]),
                    "callback arguments, scratch, startup and live global")
+
+    # A constant pointer becomes a direct CALL. The function type still
+    # supplies the block and the return register, even with no caller stores.
+    (cwd / "constant.c").write_text("""
+typedef unsigned char byte;
+typedef byte (*step)(byte) __keil __keil_params(__xdata, 0x4000, 1, 10);
+typedef byte (*mask)(byte) __keil __keil_regs(ACC, R7);
+volatile __xdata byte storage[16];
+void stop(void) {}
+void main(void)
+{
+    storage[1] = ((step)0x2345)(15);
+    storage[2] = ((mask)0x2367)(storage[1]);
+    stop();
+}
+""")
+    for options in ([], ["--keil-overlays", "--stack-auto", "--no-peep"]):
+        run(cwd, cc, *flags, *options, "-o", "app.ihx", "constant.c")
+        addr = symbols(cwd)
+        expect(addr["storage"], 0x400a, "constant callback reservation")
+        out = simulate(cwd, sim, [
+            "set mem rom 0x2345 0x90 0x40 0x00 0xef 0xf0 0x0f 0x22",
+            "set mem rom 0x2367 0xef 0x64 0x55 0x22",
+            f"break {addr['stop']}", "step 40000", "dump /h xram 0x4000 0x400c 13"])
+        mem = dump(out, 0x4000, 13)
+        expect((mem[0], mem[11], mem[12]), (15, 16, 0x45), "constant callback results in R7 and ACC")
 
 
 def image(cwd):

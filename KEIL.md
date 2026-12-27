@@ -300,6 +300,8 @@ The [indirect call test](sdcc/support/keil/extended.py) supplies the callback in
 | DATA | `--data-loc 0x30` | `__keil_params(__data, 0x30, 1, 10)` | 3ah |
 | IDATA | `--idata-loc 0x80` | `__keil_params(__idata, 0x80, 1, 10)` | 8ah |
 
+When the address is known at compile time, prefer a named [CODE entry](#code-entries-and-banks). If an existing typed function pointer folds to a constant, SDCC can emit a direct `LCALL`. It still uses the function type's block and result registers. The test checks both R7 and ACC results.
+
 ### Named register groups
 
 Use `__keil_regs(result, first, second, third)` when a helper has its own register convention. Omit groups for arguments that are absent. The layout applies to declarations, definitions and function pointer types. For example, the same C call can reach a library routine or a bound CODE entry.
