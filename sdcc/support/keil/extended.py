@@ -1,5 +1,6 @@
 """Cross-unit tests for the opt-in C51 assembler, linker and runtime."""
 from pathlib import Path
+import shutil
 from check import HERE, check_events, compile_objects, dump, expect, run, simulate, symbols
 
 
@@ -17,15 +18,43 @@ def check_blocks(cwd, cc, sim, flags):
                  [("write", base+i) for i in range(3, 10)], range(base, base+3))
     check_events(cwd, sim, addr["send"], addr["after"],
                  [("write", base+i) for i in range(3)] + [("read", base+i) for i in range(3)])
+    # The same prefix width can require a different order, or no stores.
+    for name, start, suffix, homes in [("schedule", 0x57fc, range(7, 12), range(7)),
+                                       ("reverse", 0x5900, range(5, 7), (3, 4, 0, 1, 2)),
+                                       ("nohome", 0x5940, range(5, 9), ())]:
+        check_events(cwd, sim, addr["mixed"], addr[name],
+                     [("write", start+i) for i in suffix], [start+i for i in homes])
+        if homes:
+            check_events(cwd, sim, addr[name], addr["stop"],
+                         [("write", start+i) for i in homes], watch="w")
+    check_events(cwd, sim, addr["mixed"], addr["stop"], [], range(0x5940, 0x5945))
     out = simulate(cwd, sim, [f"break {addr['stop']}", "step 30000",
                               "dump /h xram 0x52fb 0x5304 10", "dump /h xram 0x5550 0x5551 2",
                               "dump /h xram 0x6010 0x6017 8", "dump /h xram 0x4353 0x4357 5",
+                              "dump /h xram 0x57fc 0x5807 12", "dump /h xram 0x5900 0x5906 7",
+                              "dump /h xram 0x5945 0x5948 4", "dump /h xram 0x6020 0x6025 6",
                               "dump /h iram 0x40 0x44 5", "dump /h iram 0xa0 0xa4 5"])
+    cb = addr["completed"].to_bytes(2, "big")
+    expect(dump(out, 0x57fc, 12), bytes.fromhex("01 47 32 9a 87 65 43") + cb + bytes.fromhex("01 41 ab"),
+           "generic pointer plus four-byte ticks and memory arguments")
+    expect(dump(out, 0x5900, 7), bytes.fromhex("01 47 32") + cb + bytes([3, 12]), "reverse homes")
+    expect(dump(out, 0x5945, 4), bytes.fromhex("27 15 00 00"), "reserved register prefix")
+    expect(dump(out, 0x6020, 6), bytes.fromhex("ae 07 0f 5b 35 14"), "mixed call results")
     expect(dump(out, base, 10), block, "complete ten-byte block")
-    expect(dump(out, 0x5550, 2), bytes([20, 1]), "callback and carry")
+    expect(dump(out, 0x5550, 2), bytes([15, 1]), "final callback and carry")
     expect(dump(out, 0x6010, 8), bytes.fromhex("78 e5") * 4, "mixed and indirect calls")
     for address in (0x40, 0xa0, 0x4353):
         expect(dump(out, address, 5), bytes.fromhex("13 78 90 1f 23"), f"block {address:04x}")
+
+    for bank in range(4):
+        initial, setup = registers(bank, addr["stop"], {3: 1, 2: 0x47, 1: 0x32,
+                                                         4: 0x9a, 5: 0x87, 6: 0x65, 7: 0x43})
+        setup += ["set mem xram 0x4732 7", "set mem xram 0x41ab 13",
+                  "set mem xram 0x5803 " + " ".join(map(str, cb)) + " 1 65 171"]
+        out, _ = execute(cwd, sim, setup, addr["schedule"], addr["stop"], bank, initial,
+                         ["dump /h xram 0x57fc 0x5802 7", "dump /h xram 0x5550 0x5550 1"])
+        expect(dump(out, 0x57fc, 7), bytes.fromhex("01 47 32 9a 87 65 43"), "seven active registers")
+        expect(dump(out, 0x5550, 1)[0], 174, "active callback")
 
 
 def check_block_errors(cwd, cc, stock):
@@ -36,7 +65,7 @@ def check_block_errors(cwd, cc, stock):
     if "Conflicting C51 interface for _send" not in message:
         raise AssertionError(message)
     if stock:
-        message = run(cwd, Path(stock).with_name("sdld"), "-nf", "app.lk", reject=True)
+        message = run(cwd, Path(shutil.which(stock) or stock).absolute().with_name("sdld"), "-nf", "app.lk", reject=True)
         if "__sdcc_c51_v1" not in message:
             raise AssertionError(message)
     # A static function with a low block must keep ordinary globals clear of it.

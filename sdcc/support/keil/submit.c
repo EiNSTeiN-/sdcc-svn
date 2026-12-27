@@ -10,6 +10,10 @@ volatile __xdata __at(0x6101) uint8_t src;
 volatile __xdata __at(0x6321) uint16_t n;
 volatile __xdata __at(0x6010) uint16_t result[4];
 
+volatile __xdata __at(0x6020) uint8_t report[3];
+volatile __xdata __at(0x6025) uint8_t original;
+volatile __xdata __at(0x6023) uint16_t total;
+void mixed(void) {}
 void completed(uint8_t v) __keil { status = v; }
 void before(void) {}
 void after(void) {}
@@ -29,5 +33,12 @@ void main(void)
     result[2] = memory(src, n, 0x1f, 0x23);
     dispatch = direct;
     result[3] = dispatch(src, n, 0x1f, 0x23);
+    original = status;
+    mixed();
+    schedule(&request, 0x9a876543UL, completed, &payload);
+    report[0] = status;
+    report[1] = reverse(&request, completed, 3, 12);
+    report[2] = status;
+    total = nohome(0x3412, &payload, 0x2715, 0);
     stop();
 }

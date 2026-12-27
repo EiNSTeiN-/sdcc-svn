@@ -662,6 +662,11 @@ allocParms (value *val, bool smallc)
 
       if (FUNC_KEIL_SPACE (currFunc->type))
         {
+          if (FUNC_KEIL_NOHOME (currFunc->type) && IS_REGPARM (lval->etype))
+            {
+              offset += getSize (lval->type);
+              continue;
+            }
           lval->sym->ismyparm = 1;
           lval->sym->localof = currFunc;
           keilParamSlot (lval->sym, currFunc->type, offset);

@@ -7686,7 +7686,7 @@ createFunction (symbol * name, ast * body)
   allocParms (FUNC_ARGS (name->type), IFFUNC_ISSMALLC (name->type));  /* allocate the parameters */
 
   /* do processing for parameters that are passed in registers */
-  if (!FUNC_KEIL_SPACE (name->type))
+  if (!FUNC_KEIL_HOMED (name->type))
     processRegParms (FUNC_ARGS (name->type), body);
 
   /* set the stack pointer */

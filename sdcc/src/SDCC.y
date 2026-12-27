@@ -140,7 +140,7 @@ keilBank (ast *bank, ast *marker)
 %token DUMMY_READ_VOLATILE ENDCRITICAL SWAP INLINE NORETURN RESTRICT SMALLC RAISONANCE IAR COSMIC SDCCCALL PRESERVES_REGS Z88DK_FASTCALL Z88DK_CALLEE ALIGNAS Z88DK_SHORTCALL Z88DK_PARAMS_OFFSET
 %token GENERIC GENERIC_ASSOC_LIST GENERIC_ASSOCIATION
 %token ASM
-%token KEIL ACALL CARRY_ZERO KEIL_PARAMS KEIL_ENTRY KEIL_BANK
+%token KEIL ACALL CARRY_ZERO KEIL_PARAMS KEIL_ENTRY KEIL_BANK KEIL_REVERSE KEIL_NOHOME
 
 %type <yyint> Interrupt_storage
 %type <attr> attribute_specifier_sequence attribute_specifier_sequence_opt attribute_specifier attribute_list attribute
@@ -2240,6 +2240,10 @@ function_attributes
                      { $$ = keilParams (S_XDATA, $3, NULL); }
    |  KEIL_PARAMS '(' keil_space ',' constant_expr ',' constant_expr ')'
                      { $$ = keilParams ($3, $5, $7); }
+   |  KEIL_PARAMS '(' keil_space ',' constant_expr ',' constant_expr ',' KEIL_REVERSE ')'
+                     { $$ = keilParams ($3, $5, $7); FUNC_KEIL_REVERSE ($$) = 1; }
+   |  KEIL_PARAMS '(' keil_space ',' constant_expr ',' constant_expr ',' KEIL_NOHOME ')'
+                     { $$ = keilParams ($3, $5, $7); FUNC_KEIL_NOHOME ($$) = 1; }
    |  KEIL_BANK '(' constant_expr ')'
                      { $$ = keilBank ($3, NULL); }
    |  KEIL_BANK '(' constant_expr ',' constant_expr ')'

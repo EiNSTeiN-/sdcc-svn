@@ -205,7 +205,7 @@ For `count(&current)`, the caller supplies 01h, 43h and feh in active R3, R2 and
 | --- | --- | --- | --- | --- |
 | Byte or one-byte address | R7 | R5 | R3 | R7 |
 | Word or two-byte address, high first | R6, R7 | R4, R5 | R2, R3 | R6, R7 |
-| Four-byte scalar, high first | R4 through R7 | Unsupported | Unsupported | R4 through R7 |
+| Four-byte scalar, high first | R4 through R7 | R4 through R7 after a generic pointer | Unsupported | R4 through R7 |
 | Generic pointer, tag first | R3, R2, R1 | R3, R2, R1 | R3, R2, R1 | R3, R2, R1 |
 | `__bit` | Unsupported | Unsupported | Unsupported | Carry |
 
@@ -238,6 +238,22 @@ __bit submit(void)
 | 5303h | High and low bytes of `completed` | Caller |
 
 The caller finishes the stores before `LCALL _send`. The callee starts with `MOV DPTR,#0x52fb`, `MOV A,R3`, `MOVX @DPTR,A` and advances DPTR for R2 and R1. The result is in carry. The same declaration works on a function pointer. `--stack-auto` still places locals on the stack. The argument block has a single instance, so concurrent calls, interrupts and recursion must never reuse it while live. Internal blocks must start at 20h or above, beyond all four register banks.
+
+The optional fourth argument specifies what the callee does with the register prefix. The caller still places each remaining argument at its declared offset.
+
+```c
+typedef void (*callback)(uint8_t) __keil;
+void schedule(uint8_t *, uint32_t, callback, uint8_t *)
+    __keil __keil_params(__xdata, 0x57fc, 2);
+uint8_t reverse(uint8_t *, callback, uint8_t, uint8_t)
+    __keil __keil_params(__xdata, 0x5900, 2, __keil_reverse);
+uint16_t nohome(uint16_t, uint8_t *, uint16_t, callback)
+    __keil __keil_params(__xdata, 0x5940, 2, __keil_nohome);
+```
+
+* `schedule(&request, 0x9a876543UL, completed, &payload)` passes the pointer in R3:R2:R1 and ticks in R4 through R7. The callee stores all seven bytes from 57fch through 5802h. The caller has already written the callback at offset 7 and the pointer at offset 9.
+* `__keil_reverse` stores the last register argument first. Here the callee writes R4 and R5 at offsets 3 and 4, resets DPTR to 5900h, then writes R3, R2 and R1 at offsets 0 through 2. Each individual field stays high first.
+* `__keil_nohome` leaves the reserved prefix untouched. The callee receives the first word and pointer as ordinary register values. The caller writes only the length at offset 5 and callback at offset 7.
 
 The assembler keeps versioned `;!C51` records after the XH3 symbol table. The linker reserves the block and compares the address, space, register prefix and argument layout across C modules. A missing or conflicting declaration fails the link. A stock linker reports an undefined `__sdcc_c51_v1`. Assembly imports need separate checks. These records describe the binary interface and do not replace C type checking.
 

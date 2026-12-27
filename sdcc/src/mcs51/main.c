@@ -78,6 +78,8 @@ static char *_mcs51_keywords[] =
   "interrupt",
   "keil",
   "keil_params",
+  "keil_reverse",
+  "keil_nohome",
   "keil_bank",
   "keil_entry",
   "naked",
@@ -126,7 +128,7 @@ _mcs51_regparm (sym_link * l, bool reentrant)
     {
       const bool generic = IS_GENPTR (l) && !IS_FUNCPTR (l);
       const int size = getSize (l);
-      const int lsb = generic ? 1 : 7 - 2 * regParmFlg;
+      const int lsb = generic ? 1 : size == 4 ? 7 : 7 - 2 * regParmFlg;
       unsigned mask = 0;
       int i;
 
@@ -139,7 +141,7 @@ _mcs51_regparm (sym_link * l, bool reentrant)
         }
       if (FUNC_KEIL_SPACE (regParmFuncType) && regParmFlg >= FUNC_KEIL_REGS (regParmFuncType))
         return 0;
-      if (regParmFlg >= 3 || (size == 4 && regParmFlg))
+      if (regParmFlg >= 3 || (size == 4 && regParmFlg > 1))
         {
           werror (E_C51_INTERFACE, "__keil argument requires a memory parameter or an unsupported type");
           return 0;

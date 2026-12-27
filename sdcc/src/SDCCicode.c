@@ -3779,7 +3779,7 @@ geniCodeFunctionBody (ast * tree, int lvl)
 
   /* for all parameters that are passed
      on registers add a "receive" */
-  if (!FUNC_KEIL_SPACE (currFunc->type))
+  if (!FUNC_KEIL_HOMED (currFunc->type))
     geniCodeReceive (tree->values.args, func);
 
   /* generate code for the body */

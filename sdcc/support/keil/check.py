@@ -69,11 +69,11 @@ def trace(cwd, simulator, addr):
     check_events(cwd, simulator, addr["before"], addr["after"], expected, {0x4302})
 
 
-def check_events(cwd, simulator, start, stop, expected, guards=(), setup=None):
+def check_events(cwd, simulator, start, stop, expected, guards=(), setup=None, watch='rw'):
     commands = list(setup) if setup else [f"break {start}", "run"]
     commands.append(f"break {stop}")
     for location in sorted({a for _, a in expected} | set(guards)):
-        commands.extend(f"break xram {k} {location}" for k in "rw")
+        commands.extend(f"break xram {k} {location}" for k in watch)
     commands.append(f"run {start}" if setup else "run")
     output = simulate(cwd, simulator, commands + ["run"] * len(expected))
     events = [(k, int(a, 16)) for k, a in re.findall(
@@ -395,6 +395,9 @@ def check_signatures(cwd, cc):
         "void f(int a) __keil __keil_params(__idata, 0x40, 2);",
         "void f(int a) __keil __keil_params(__data, 0x18, 0);",
         "void f(int a) __keil __keil_params(0x10000UL);",
+        "void f(int a) __keil __keil_params(__xdata, 0x2000, 1, __keil_reverse);",
+        "void f(int a) __keil __keil_params(__xdata, 0x2000, 0, __keil_nohome);",
+        "void f(char a, long b) __keil;",
         "void f(void) __keil __keil_params(0x2000);",
         "void f(void) __keil __keil_bank(1); void f(void) __keil __keil_bank(2) {}",
         "void f(void) __keil __keil_entry(1); void f(void) __keil __keil_entry(2);",

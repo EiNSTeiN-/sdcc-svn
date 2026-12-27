@@ -58,6 +58,10 @@ c51Interfaces (FILE *of)
         fprintf (of, ";!C51 import %s %u\n", sym->rname, FUNC_KEIL_ENTRY (t));
       fprintf (of, ";!C51 abi %s %u/%u/%u/%u/", sym->rname, FUNC_KEIL_SPACE (t),
                FUNC_KEIL_BASE (t), FUNC_KEIL_REGS (t), FUNC_CARRY_ZERO (t));
+      if (FUNC_KEIL_NOHOME (t))
+        fprintf (of, "nohome/");
+      if (FUNC_KEIL_REVERSE (t))
+        fprintf (of, "reverse/");
       if (FUNC_KEIL_GATE (t))
         fprintf (of, "gate%u.%u.%u/", FUNC_KEIL_BANK (t), FUNC_KEIL_TAGGED (t), FUNC_KEIL_TAG (t));
       if (FUNC_KEIL_IMPORT (t))
@@ -78,26 +82,40 @@ void
 c51HomeParameters (symbol *sym)
 {
   sym_link *type = sym->type;
-  unsigned address = FUNC_KEIL_BASE (type);
-  value *arg;
+  unsigned next = 0, addresses[3], n = 0, k;
+  value *args[3], *arg;
   int space = FUNC_KEIL_SPACE (type);
-  if (!FUNC_KEIL_REGS (type))
-    return;
-  if (space == S_XDATA)
-    emitcode ("mov", "dptr,#0x%04x", address);
-  else if (space == S_IDATA)
-    emitcode ("mov", "r0,#0x%02x", address);
-  for (arg = FUNC_ARGS (type); arg && IS_REGPARM (arg->etype); arg = arg->next)
+
+  for (arg = FUNC_ARGS (type); arg && n < FUNC_KEIL_REGS (type) && n < 3; arg = arg->next)
     {
-      int i, lsb = SPEC_ARGREG (arg->etype) - C51_ARG_BASE;
+      args[n] = arg;
+      addresses[n++] = FUNC_KEIL_BASE (type) + next;
+      next += getSize (arg->type);
+    }
+  next = ~0u;
+  for (k = 0; k < n; k++)
+    {
+      unsigned index = FUNC_KEIL_REVERSE (type) ? n - 1 - k : k;
+      unsigned address = addresses[index];
+      int i, lsb;
+      arg = args[index];
+      lsb = SPEC_ARGREG (arg->etype) - C51_ARG_BASE;
       for (i = getSize (arg->type) - 1; i >= 0; i--, address++)
         {
           if (space == S_DATA)
             emitcode ("mov", "0x%02x,r%d", address, C51_REG (lsb, i));
           else
             {
-              if (address != FUNC_KEIL_BASE (type))
+              if (address != next)
+                {
+                  if (space == S_XDATA)
+                    emitcode ("mov", "dptr,#0x%04x", address);
+                  else
+                    emitcode ("mov", "r0,#0x%02x", address);
+                }
+              else
                 emitcode ("inc", space == S_XDATA ? "dptr" : "r0");
+              next = address + 1;
               emitcode ("mov", "a,r%d", C51_REG (lsb, i));
               if (space == S_XDATA)
                 emitcode ("movx", "@dptr,a");

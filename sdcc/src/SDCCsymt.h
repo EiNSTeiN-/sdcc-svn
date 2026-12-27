@@ -281,6 +281,8 @@ typedef struct sym_link
     unsigned keil:1;                /* MCS-51 C51 register convention       */
     unsigned char keil_space;       /* DATA, IDATA or XDATA parameter block */
     unsigned char keil_regs;        /* number of arguments sent in registers */
+    unsigned keil_reverse:1;        /* save prefix in reverse argument order */
+    unsigned keil_nohome:1;         /* reserve prefix without storing it */
     unsigned short keil_base;       /* first byte, including register homes */
     unsigned keil_import:1;         /* existing common CODE entry */
     unsigned keil_gate:1;           /* body in a C51 flash bank */
@@ -450,6 +452,9 @@ extern sym_link *validateLink (sym_link * l,
 #define FUNC_ISKEIL(x) (x->funcAttrs.keil)
 #define FUNC_KEIL_SPACE(x) (x->funcAttrs.keil_space)
 #define FUNC_KEIL_REGS(x) (x->funcAttrs.keil_regs)
+#define FUNC_KEIL_REVERSE(x) (x->funcAttrs.keil_reverse)
+#define FUNC_KEIL_NOHOME(x) (x->funcAttrs.keil_nohome)
+#define FUNC_KEIL_HOMED(x) (FUNC_KEIL_SPACE (x) && !FUNC_KEIL_NOHOME (x))
 #define FUNC_KEIL_BASE(x) (x->funcAttrs.keil_base)
 #define FUNC_KEIL_IMPORT(x) (x->funcAttrs.keil_import)
 #define FUNC_KEIL_ENTRY(x) (x->funcAttrs.keil_entry)
