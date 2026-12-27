@@ -84,6 +84,7 @@ typedef struct asmop
 }
 asmop;
 
+void c51FunctionEntry (symbol *, struct dbuf_s *);
 void c51HomeParameters (symbol *);
 void c51Interfaces (FILE *);
 void gen51Code (iCode *);

@@ -282,6 +282,12 @@ typedef struct sym_link
     unsigned char keil_space;       /* DATA, IDATA or XDATA parameter block */
     unsigned char keil_regs;        /* number of arguments sent in registers */
     unsigned short keil_base;       /* first byte, including register homes */
+    unsigned keil_import:1;         /* existing common CODE entry */
+    unsigned keil_gate:1;           /* body in a C51 flash bank */
+    unsigned keil_tagged:1;         /* also save a logical bank marker */
+    unsigned short keil_entry;
+    unsigned char keil_bank;
+    unsigned char keil_tag;
     unsigned acall:1;               /* MCS-51 page-local direct call        */
     unsigned carry_zero:1;          /* zero flag alongside a C51 result     */
     unsigned z88dk_fastcall:1;      /* For the z80-related ports: Function has a single paramter of at most 32 bits that is passed in dehl */
@@ -445,6 +451,12 @@ extern sym_link *validateLink (sym_link * l,
 #define FUNC_KEIL_SPACE(x) (x->funcAttrs.keil_space)
 #define FUNC_KEIL_REGS(x) (x->funcAttrs.keil_regs)
 #define FUNC_KEIL_BASE(x) (x->funcAttrs.keil_base)
+#define FUNC_KEIL_IMPORT(x) (x->funcAttrs.keil_import)
+#define FUNC_KEIL_ENTRY(x) (x->funcAttrs.keil_entry)
+#define FUNC_KEIL_GATE(x) (x->funcAttrs.keil_gate)
+#define FUNC_KEIL_BANK(x) (x->funcAttrs.keil_bank)
+#define FUNC_KEIL_TAGGED(x) (x->funcAttrs.keil_tagged)
+#define FUNC_KEIL_TAG(x) (x->funcAttrs.keil_tag)
 #define FUNC_ACALL(x) (x->funcAttrs.acall)
 #define FUNC_CARRY_ZERO(x) (x->funcAttrs.carry_zero)
 #define FUNC_REGBANK(x) (x->funcAttrs.regbank)

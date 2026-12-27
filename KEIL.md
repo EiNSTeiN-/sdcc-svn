@@ -25,9 +25,9 @@ Checked items have executable tests in this branch. Unchecked items remain open.
 
   **Verified** in the [separate caller](sdcc/support/keil/submit.c) and [callee](sdcc/support/keil/blocks.c). The caller can write `send(&request, payload, length, done)` without staging arguments by hand. In a ten-byte XDATA test block, the caller stores the second generic pointer at offset 3, a high-first length at 6 and a two-byte CODE callback at 8. The first pointer arrives in R3:R2:R1, the callee saves it at offset 0 and the caller reads the result from carry.
 
-- [ ] **2. Link calls and callbacks across code banks.** Describe the target's flash window, bank selector and common CODE region. Let the linker bind an existing bank-switch routine or emit one for a function. Resolve direct calls and stored function pointers through the appropriate entry.
+- [x] **2. [Link calls and callbacks across code banks](#code-entries-and-banks).** Describe the target's flash window, bank selector and common CODE region. Let the linker bind an existing bank-switch routine or emit one for a function. Resolve direct calls and stored function pointers through the appropriate entry.
 
-  **Done when** `request.done = completed;` stores the two-byte common entry address and `request.done(status);` reaches the correct function from another bank. Exercise nested calls and verify argument registers, results, the restored bank and the return address.
+  **Verified** with [two banked callees](sdcc/support/keil/banks.c) and a [separate caller](sdcc/support/keil/gates.c). A callback crosses the flash window by its two-byte common address. The simulator checks nested calls, including different logical markers on the same physical bank, restoration in reverse order and the returned value in every PSW bank.
 
 - [ ] **3. Copy partially overlapping generic pointer slots safely.** Define a byte-based operation for slots that can overlap. Read the selector and both address bytes before the first write. Reuse the [slot helpers](#copying-and-returning-a-slot) where they preserve that order. Avoid relying on direct assignment between partially overlapping typed objects.
 
@@ -285,6 +285,51 @@ _read_remaining:
 ```
 
 The multiply leaves the low product in ACC and R7, the high product in B, carry clear and overflow set for a nonzero high byte. DPTR stays on the sampled byte. `__carry_zero` requests an additional result on an integer return. The epilogue subtracts one bytewise using ACC without changing the returned value. Carry is set exactly when the value was zero. Here ACC holds the high difference and DPTR points to the second byte. Such side effects require separate checks for each expression and build.
+
+### CODE entries and banks
+
+Use `__keil_entry` on an external declaration to import an existing common routine or switch entry. Use `__keil_bank` on a compiled definition and its declarations to request a new common entry. Placement belongs to the function name. A callback type carries the calling convention.
+
+```c
+typedef uint8_t (*callback)(uint8_t) __keil;
+extern uint8_t increment(uint8_t) __keil __keil_entry(0x2345);
+uint8_t leaf(uint8_t n) __keil __keil_bank(2, 0x83) { return n + 13; }
+volatile __xdata callback done;
+
+uint8_t call_leaf(uint8_t n) __keil __keil_bank(1, 0x42)
+{
+    done = leaf;
+    return increment(done(n));
+}
+```
+
+The linker resolves `_increment` to 2345h. It emits no code there. Supply the existing implementation separately. For `leaf` the assembler puts the public `_leaf` in `C51GATES` and the implementation `__c51_body_leaf` in `C51B2`. Both `LCALL _leaf` and the high-first CODE pointer written to `done` use the common entry. This also works in a constant callback table. Link the objects using, for example,
+
+```sh
+sdcc -mmcs51 --model-large --keil-data --keil-banks 0x90,0x30,0x8000,0x1800,0x35,0x80 -o app.ihx gates.rel banks.rel
+```
+
+The first four numbers are the selector SFR, contiguous bank mask, window start and first common gate address. The optional pair specifies a DATA byte holding the logical marker and a write strobe ORed into selector writes. Use `__keil_bank(2)` and omit that pair on a simple latch. The window runs through ffffh. With this configuration, the first byte of bank 2 has linear Intel HEX address 028000h and executes at 8000h. The resolved gate for the first function in that bank is equivalent to
+
+```asm
+_leaf:
+    push 0x35
+    mov  a,0x90
+    orl  a,#0x80
+    push acc
+    anl  a,#0xcf
+    orl  a,#0x20
+    mov  0x90,a
+    mov  0x35,#0x83
+    lcall 0x8000
+    pop  0x90
+    pop  0x35
+    ret
+```
+
+Each gate uses ACC on entry. It preserves argument registers, B, DPTR and carry. The return sequence preserves the result including ACC and flags. A nested gate saves the selector, including unrelated page bits, and the optional marker on the internal stack. Allow three extra stack bytes per active gate beyond the original call, or four with a marker. Both selector writes assert the strobe. Use a readable latch and a strobe appropriate to the device. Switching and updating a marker are separate instructions. An interrupt that depends on both needs target-specific protection.
+
+The linker checks for inconsistent declarations, impossible selectors, overflow, gate collisions and fixed entries inside linked CODE. An import reserves only an entry point. The owner must account for the full extent of existing routines. This scheme uses two-byte function pointers in small, medium and large models. The processor or simulator must map the linear pages into the configured window. The [tests](sdcc/support/keil/extended.py) use separate ROM chips in `s51` and exercise both indirect and direct calls.
 
 ### Page-local calls
 
@@ -544,4 +589,4 @@ The supplied field primitives leave the triple intact. Offset primitives change 
 
 ## Integration limits
 
-The [independent fixtures](sdcc/support/keil/) check actual bytes and the ordered accesses. The snapshot test covers identical and disjoint slots. Another test stores through a pointer that aliases the destination slot's low byte and requires reloading the slot before the next read. Keep explicit handling for partially overlapping typed objects, special hardware register layouts, and sequences whose observable side effects go beyond ordinary C operations. Check the generated code when an interrupt can intervene between bytes. The tests do not certify arbitrary library calls, bank-switch glue, exact instruction counts or whole firmware images.
+The [independent fixtures](sdcc/support/keil/) check actual bytes and the ordered accesses. The snapshot test covers identical and disjoint slots. Another test stores through a pointer that aliases the destination slot's low byte and requires reloading the slot before the next read. Keep explicit handling for partially overlapping typed objects, special hardware register layouts, and sequences whose observable side effects go beyond ordinary C operations. Check the generated code when an interrupt can intervene between bytes. The tests do not certify arbitrary library calls, device-specific bank-switch hardware, exact instruction counts or whole firmware images.

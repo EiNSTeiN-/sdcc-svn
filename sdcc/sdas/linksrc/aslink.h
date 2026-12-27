@@ -1213,6 +1213,13 @@ extern  VOID            newmode(void);
 /* lkc51.c */
 extern  VOID            c51_record(char *line);
 extern  VOID            c51_resolve(void);
+extern  VOID            c51_config(char *line);
+extern  int             c51_place(struct area *area);
+extern  a_uint          lnksect2(struct area *tap, int locIndex);
+extern  a_uint          c51_code_limit(void);
+extern  VOID            c51_check_code(void);
+extern  VOID            c51_check_range(a_uint addr, a_uint size);
+extern  VOID            c51_map(FILE *out);
 extern  VOID            c51_reserve(unsigned long *xram);
 
 /* lksym.c */

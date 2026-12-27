@@ -3954,7 +3954,7 @@ genFunction (iCode * ic)
   emitcode (";", " function %s", sym->name);
   emitcode (";", "-----------------------------------------");
 
-  emitcode ("", "%s:", sym->rname);
+  c51FunctionEntry (sym, codeOutBuf);
   genLine.lineCurr->isLabel = 1;
   _G.currentFunc = sym;
 
@@ -13471,6 +13471,8 @@ gen51Code (iCode * lic)
 
   /* now do the actual printing */
   printLine (genLine.lineHead, codeOutBuf);
+  if (currFunc && FUNC_KEIL_GATE (currFunc->type))
+    dbuf_printf (codeOutBuf, "\t.area %s\n", options.code_seg);
 
   /* destroy the line list */
   destroy_line_list ();

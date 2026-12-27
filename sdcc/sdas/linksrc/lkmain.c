@@ -354,7 +354,11 @@ main(int argc, char *argv[])
                          */
                         /* sdld 8051 specific */
                         if (is_sdld_target_8051_like())
-                                lnkarea2();
+                                {
+                                        lnkarea2();
+                                        if (TARGET_IS_8051)
+                                                c51_check_code();
+                                }
                         else
                                 /* end sdld 8051 specific */
                                 lnkarea();
@@ -886,6 +890,8 @@ map(void)
                 }
         }
         fprintf(mfp, "\n\f");
+        if (TARGET_IS_8051)
+                c51_map(mfp);
         chkbank(mfp);
         symdef(mfp);
 }
@@ -944,6 +950,11 @@ parse()
         int c;
         int sv_type;
         char fid[NINPUT];
+
+        if (TARGET_IS_8051 && !strncmp(ip, "-c51-banks ", 11)) {
+                c51_config(ip + 11);
+                return 0;
+        }
 
         while ((c = getnb()) != 0) {
                 /* sdld specific */

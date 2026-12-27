@@ -837,6 +837,17 @@ mergeSpec (sym_link * dest, sym_link * src, const char *name)
   FUNC_ISINLINE (dest) |= FUNC_ISINLINE (src);
   FUNC_ISNORETURN (dest) |= FUNC_ISNORETURN (src);
   FUNC_ISKEIL (dest) |= FUNC_ISKEIL (src);
+  if (FUNC_KEIL_GATE (src) || FUNC_KEIL_IMPORT (src))
+    {
+      if (FUNC_KEIL_GATE (dest) || FUNC_KEIL_IMPORT (dest))
+        werror (E_C51_INTERFACE, "conflicting C51 entry declarations");
+      FUNC_KEIL_IMPORT (dest) = FUNC_KEIL_IMPORT (src);
+      FUNC_KEIL_ENTRY (dest) = FUNC_KEIL_ENTRY (src);
+      FUNC_KEIL_GATE (dest) = FUNC_KEIL_GATE (src);
+      FUNC_KEIL_BANK (dest) = FUNC_KEIL_BANK (src);
+      FUNC_KEIL_TAGGED (dest) = FUNC_KEIL_TAGGED (src);
+      FUNC_KEIL_TAG (dest) = FUNC_KEIL_TAG (src);
+    }
   if (FUNC_KEIL_SPACE (src))
     {
       if (FUNC_KEIL_SPACE (dest))
@@ -1377,6 +1388,18 @@ reverseLink (sym_link * type)
 }
 
 /*------------------------------------------------------------------*/
+/* Entry placement belongs to the named symbol. It is deliberately
+   excluded from function pointer compatibility. */
+static bool
+sameKeilEntry (sym_link *a, sym_link *b)
+{
+  return !IS_FUNC (a) || !IS_FUNC (b) ||
+    (FUNC_KEIL_GATE (a) == FUNC_KEIL_GATE (b) && FUNC_KEIL_BANK (a) == FUNC_KEIL_BANK (b) &&
+     FUNC_KEIL_TAGGED (a) == FUNC_KEIL_TAGGED (b) && FUNC_KEIL_TAG (a) == FUNC_KEIL_TAG (b) &&
+     FUNC_KEIL_IMPORT (a) == FUNC_KEIL_IMPORT (b) && FUNC_KEIL_ENTRY (a) == FUNC_KEIL_ENTRY (b));
+}
+
+/*------------------------------------------------------------------*/
 /* addSymChain - adds a symbol chain to the symboltable             */
 /*------------------------------------------------------------------*/
 void
@@ -1448,6 +1471,8 @@ addSymChain (symbol ** symHead)
               error = 0;
               if (csym->ival && sym->ival)
                 error = 1;
+              if (!sameKeilEntry (csym->type, sym->type))
+                werror (E_C51_INTERFACE, "conflicting C51 entry declarations");
               if (compareTypeExact (csym->type, sym->type, sym->level) != 1)
                 error = 1;
             }
@@ -3269,6 +3294,8 @@ checkFunction (symbol * sym, symbol * csym)
     }
 
   /* check the return value type   */
+  if (!sameKeilEntry (csym->type, sym->type))
+    werror (E_C51_INTERFACE, "conflicting C51 entry declarations");
   if (compareType (csym->type, sym->type) <= 0)
     {
       werrorfl (sym->fileDef, sym->lineDef, E_PREV_DECL_CONFLICT, csym->name, "type", csym->fileDef, csym->lineDef);
@@ -3474,6 +3501,11 @@ processFuncArgs (symbol *func, sym_link *funcType)
 
   if (FUNC_ACALL (funcType) && IFFUNC_ISBANKEDCALL (funcType))
     werror (E_C51_INTERFACE, "__acall requires a nonbanked direct target");
+  if ((FUNC_KEIL_GATE (funcType) || FUNC_KEIL_IMPORT (funcType)) &&
+      (!FUNC_ISKEIL (funcType) || FUNC_ISNAKED (funcType) || FUNC_ISINLINE (funcType) ||
+       FUNC_ACALL (funcType) || IFFUNC_ISBANKEDCALL (funcType) ||
+       (FUNC_KEIL_IMPORT (funcType) && func && IS_STATIC (func->etype))))
+    werror (E_C51_INTERFACE, "C51 entries require a __keil function with a two-byte CODE address");
   if (FUNC_KEIL_SPACE (funcType) &&
       (!FUNC_ISKEIL (funcType) || !options.keil_data || FUNC_ISNAKED (funcType) ||
        FUNC_ISINLINE (funcType) || (FUNC_ISREENT (funcType) && !options.stackAuto)))
@@ -3757,6 +3789,15 @@ dbuf_printTypeChain (sym_link * start, struct dbuf_s *dbuf)
                              FUNC_KEIL_BASE (type), FUNC_KEIL_REGS (type));
               if (FUNC_ACALL (type))
                 dbuf_append_str (dbuf, " __acall");
+              if (FUNC_KEIL_IMPORT (type))
+                dbuf_printf (dbuf, " __keil_entry(0x%04x)", FUNC_KEIL_ENTRY (type));
+              if (FUNC_KEIL_GATE (type))
+                {
+                  dbuf_printf (dbuf, " __keil_bank(%u", FUNC_KEIL_BANK (type));
+                  if (FUNC_KEIL_TAGGED (type))
+                    dbuf_printf (dbuf, ",0x%02x", FUNC_KEIL_TAG (type));
+                  dbuf_append_str (dbuf, ")");
+                }
               if (FUNC_CARRY_ZERO (type))
                 dbuf_append_str (dbuf, " __carry_zero");
               if (IFFUNC_ISZ88DK_CALLEE (type))

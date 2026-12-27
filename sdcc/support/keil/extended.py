@@ -47,3 +47,153 @@ void main(void) { scratch[1] = sum(1, 2); }
 """)
     run(cwd, cc, *flags, "-o", "app.ihx", "reserved.c")
     expect(symbols(cwd)["scratch"], 8, "reserved block at XDATA 5..7")
+
+
+def image(cwd):
+    """Decode linear addresses independently of the linker's map."""
+    data = {}
+    upper = 0
+    for line in (cwd / "app.ihx").read_text().splitlines():
+        record = bytes.fromhex(line[1:])
+        expect(sum(record) & 255, 0, "Intel HEX checksum")
+        expect(len(record), 5 + record[0], "Intel HEX byte count")
+        if record[3] == 4:
+            upper = int.from_bytes(record[4:6], "big") << 16
+        elif record[3] == 0:
+            start = upper + int.from_bytes(record[1:3], "big")
+            for i, byte in enumerate(record[4:-1], start):
+                if i in data:
+                    raise AssertionError(f"overlapping HEX records at {i:06x}")
+                data[i] = byte
+        elif record[3] == 1:
+            return data
+        else:
+            raise AssertionError(line)
+    raise AssertionError("no HEX end record")
+
+
+def registers(bank, stop, args):
+    regs = bytearray((17 * n + 35) & 255 for n in range(32))
+    for n, v in args.items():
+        regs[bank * 8 + n] = v
+    return regs, [
+        "set mem iram 0 " + " ".join(map(str, regs)),
+        f"set mem iram 0x70 {stop & 255} {stop >> 8}",
+        "set mem sfr 0x81 0x71",
+        f"set mem sfr 0xd0 {0xc2 | bank << 3}",
+    ]
+
+
+def execute(cwd, sim, setup, start, stop, bank, initial, extra=()):
+    out = simulate(cwd, sim, [*setup, f"break {stop}", f"pc {start}", "step 10000",
+                              "dump /h iram 0 31 32", "dump /h sfr 128 131 4",
+                              "dump /h sfr 208 208 1", *extra])
+    if f"Stop at 0x{stop:06x}:" not in out:
+        raise AssertionError(f"return from {start:04x} to {stop:04x}\n{out[-1000:]}")
+    regs = dump(out, 0, 32)
+    expect(dump(out, 128, 4)[1], 0x6f, "balanced caller stack")
+    expect(dump(out, 208, 1)[0] & 0x18, bank << 3, "active PSW bank")
+    k = bank * 8
+    expect(regs[:k] + regs[k+8:], initial[:k] + initial[k+8:], "inactive registers")
+    return out, regs[k:k+8]
+
+
+BANKS = "0x90,0x30,0x8000,0x1800,0x35,0x80"
+
+
+def check_banks(cwd, cc, sim, flags):
+    addr = compile_objects(cwd, cc, [*flags, "--keil-banks", BANKS], ("banks", "gates"))
+    data = image(cwd)
+    expect(addr["_c51_body_outer"], 0x18000, "outer body")
+    expect(addr["_c51_body_leaf"], 0x28000, "leaf body")
+    expect(addr["outer"], 0x1800, "first common gate")
+    table = bytes(data[addr["table"]+i] for i in range(4))
+    expect(table, addr["leaf"].to_bytes(2, "big") + b"\x23\x45", "CODE callbacks")
+    # Decode the chip contents from the linker's HEX. Use distinct physical
+    # chips at the same PC. Only writes to the selector switch the decoder.
+    chips = [
+        "memory create chip page1 32768 8",
+        "memory create chip page2 32768 8",
+        "memory create banker sfr 0x90 0x30 rom 0x8000 0xffff",
+        "memory create bank rom 0x8000 0 rom_chip 0x8000",
+        "memory create bank rom 0x8000 1 page1 0",
+        "memory create bank rom 0x8000 2 page2 0",
+        "memory create bank rom 0x8000 3 rom_chip 0x8000",
+        "set mem rom 0x2345 0x0f 0x22",  # existing INC R7 / RET entry
+    ]
+    for page in (1, 2):
+        start = (page << 16) + 0x8000
+        content = bytes(data[a] for a in sorted(data) if a >> 16 == page)
+        expect(content, bytes(data[start+i] for i in range(len(content))), "contiguous window")
+        for i in range(0, len(content), 32):
+            chips.append(f"set mem page{page} {i} " + " ".join(map(str, content[i:i+32])))
+    for bank in range(4):
+        x = (5 - 7*bank) & 255
+        page = 1 + bank
+        latch = 0x80 | ((3 - bank) << 4) | page
+        old = 0x64 + bank
+        initial, setup = registers(bank, addr["stop"], {7: x})
+        setup += [f"set mem sfr 0x90 {latch}", f"set mem iram 0x35 {old}"]
+        out, regs = execute(cwd, sim, chips + setup, addr["exercise"], addr["stop"], bank, initial, [
+            "dump /h xram 0x5330 0x533d 14", "dump /h xram 0x5327 0x5328 2",
+            "dump /h iram 0x35 0x35 1", "dump /h sfr 0x90 0x90 1"])
+        first, second = 0x90 | page, 0xa0 | page
+        expect(dump(out, 0x5330, 14), bytes([
+            first, 0x42, first, 0x5b, second, 0x83, (x+5) & 255, first, 0x5b,
+            first, 0x42, latch, old, (x+26) & 255]), "nested physical and logical banks")
+        expect(dump(out, 0x5327, 2), b"\x23\x45", "fixed callback address")
+        expect(dump(out, 0x35, 1)[0], old, "restored marker")
+        expect(dump(out, 0x90, 1)[0], latch, "restored selector")
+        expect(regs[7], (x+28) & 255, "nested return and two bound calls")
+
+
+def check_bank_errors(cwd, cc, stock):
+    flags = ["-mmcs51", "--model-large", "--keil-data"]
+    for unit in ("gates", "banks"):
+        run(cwd, cc, *flags, "-c", HERE / (unit + ".c"))
+    for config, error in [
+        (None, "supply --keil-banks"),
+        ("0x90,0x30,0x8000,0x1800", "requires a logical bank marker"),
+        (BANKS.replace("0x30", "0x11"), "contiguous bits"),
+        (BANKS.replace("0x30", "0x10"), "does not fit selector"),
+        (BANKS.replace("0x90", "0x81"), "invalid SFR"),
+        (BANKS.replace("0x8000", "0xffff"), "overflow"),
+        (BANKS.replace("0x1800", "0x7fff"), "overflow"),
+        (BANKS.replace("0x1800", "1"), "overlaps another CODE section"),
+        (BANKS.replace("0x8000", "0x2000"), "fixed entry must be in common CODE"),
+        (BANKS.replace("0x1800", "0x2344"), "overlaps a fixed entry"),
+        (BANKS, "conflicting area base"),
+    ]:
+        options = ["--keil-banks", config] if config else []
+        if config == BANKS:
+            options.append("-Wl-bC51GATES=0x1900")
+        msg = run(cwd, cc, *flags, *options, "-o", "app.ihx", "gates.rel", "banks.rel", reject=True)
+        if error not in msg:
+            raise AssertionError(f"{config}: {msg}")
+
+    # A CODE initializer is the sole reference to each imported function.
+    header = """
+typedef unsigned char (*cb)(unsigned char) __keil;
+extern unsigned char ext(unsigned char) __keil __keil_entry(0x4567);
+"""
+    (cwd / "table.c").write_text(header + """
+const __code cb lut[] = { ext };
+unsigned char plain(unsigned char n) __keil __keil_bank(0) { return n+1; }
+void main(void) {}
+""")
+    opts = [*flags, "--keil-banks", "0xff,0xc0,0x8000,0x1000"]
+    run(cwd, cc, *opts, "-c", "table.c")
+    run(cwd, cc, *opts, "-o", "app.ihx", "table.rel")
+    addr = symbols(cwd)
+    data = image(cwd)
+    expect(bytes(data[addr["lut"]+i] for i in (0, 1)), b"\x45\x67", "table-only reference")
+    expect(addr["_c51_body_plain"], 0x8000, "physical page zero")
+    expect(bytes(data[0x1000+i] for i in range(18)),
+           bytes.fromhex("e5 ff 44 00 c0 e0 54 3f 44 00 f5 ff 12 80 00 d0 ff 22"), "untagged gate")
+    for decl, error in [(header.replace("0x4567", "0x4678"), "Conflicting C51 binding"),
+                        (header.replace(" __keil_entry(0x4567)", ""), "Missing C51 interface")]:
+        (cwd / "other.c").write_text(decl + "const __code cb other = ext;\n")
+        run(cwd, cc, *opts, "-c", "other.c")
+        msg = run(cwd, cc, *opts, "-o", "app.ihx", "table.rel", "other.rel", reject=True)
+        if error not in msg:
+            raise AssertionError(msg)

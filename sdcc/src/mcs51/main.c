@@ -43,6 +43,7 @@ static char _defaultRules[] =
 #define OPTION_HUGE_MODEL           "--model-huge"
 #define OPTION_STACK_SIZE       "--stack-size"
 
+static char *keilBanks;
 static OPTION _mcs51_options[] =
   {
     { 0, OPTION_SMALL_MODEL, NULL, "internal data space is used (default)"},
@@ -52,6 +53,7 @@ static OPTION _mcs51_options[] =
     { 0, "--keil-generic-pointers", &options.keil_gptr, "use C51 generic pointers with SDCC scalar order" },
     { 0, "--keil-data", &options.keil_data, "use C51 data layout, generic pointers and matching libraries" },
     { 0, "--keil-helpers", &options.keil_helpers, "use C51 generic pointers and register slot helpers in __keil functions" },
+    { 0, "--keil-banks", &keilBanks, "SFR,mask,window,gates[,marker,strobe] for C51 CODE banks", CLAT_STRING },
     { 0, OPTION_STACK_SIZE,  &options.stack_size, "Tells the linker to allocate this space for stack", CLAT_INTEGER },
     { 0, "--parms-in-bank1", &options.parms_in_bank1, "use Bank1 for parameter passing"},
     { 0, "--acall-ajmp",     &options.acall_ajmp, "Use acall/ajmp instead of lcall/ljmp" },
@@ -76,6 +78,8 @@ static char *_mcs51_keywords[] =
   "interrupt",
   "keil",
   "keil_params",
+  "keil_bank",
+  "keil_entry",
   "naked",
   "near",
   "nonbanked",
@@ -319,6 +323,18 @@ _mcs51_genIVT (struct dbuf_s * oBuf, symbol ** interrupts, int maxInterrupts)
         }
     }
   return TRUE;
+}
+
+static void
+_mcs51_linkOptions (FILE *of)
+{
+  if (keilBanks)
+    {
+      if (strspn (keilBanks, "0123456789abcdefABCDEFxX,") != strlen (keilBanks) || strlen (keilBanks) > 80)
+        werror (E_C51_INTERFACE, "invalid --keil-banks configuration");
+      else
+        fprintf (of, "-c51-banks %s\n", keilBanks);
+    }
 }
 
 static void
@@ -948,7 +964,7 @@ PORT mcs51_port =
     1,
     1                           // No fancy alignments supported.
   },
-  { _mcs51_genExtraAreas, NULL },
+  { _mcs51_genExtraAreas, _mcs51_linkOptions },
   0,                            // ABI revision
   {
     +1,         /* direction (+1 = stack grows up) */

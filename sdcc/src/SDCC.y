@@ -82,6 +82,21 @@ keilParams (int space, ast *base, ast *registers)
   return attr;
 }
 
+static sym_link *
+keilBank (ast *bank, ast *marker)
+{
+  sym_link *attr = newLink (SPECIFIER);
+  unsigned long number = ulFromVal (constExprValue (bank, true));
+  unsigned long tag = marker ? ulFromVal (constExprValue (marker, true)) : 0;
+  if (number > 255 || tag > 255)
+    werror (E_C51_INTERFACE, "__keil_bank requires a byte bank and optional byte marker");
+  FUNC_KEIL_GATE (attr) = 1;
+  FUNC_KEIL_BANK (attr) = number;
+  FUNC_KEIL_TAGGED (attr) = marker != NULL;
+  FUNC_KEIL_TAG (attr) = tag;
+  return attr;
+}
+
 #define YYDEBUG 1
 
 %}
@@ -125,7 +140,7 @@ keilParams (int space, ast *base, ast *registers)
 %token DUMMY_READ_VOLATILE ENDCRITICAL SWAP INLINE NORETURN RESTRICT SMALLC RAISONANCE IAR COSMIC SDCCCALL PRESERVES_REGS Z88DK_FASTCALL Z88DK_CALLEE ALIGNAS Z88DK_SHORTCALL Z88DK_PARAMS_OFFSET
 %token GENERIC GENERIC_ASSOC_LIST GENERIC_ASSOCIATION
 %token ASM
-%token KEIL ACALL CARRY_ZERO KEIL_PARAMS
+%token KEIL ACALL CARRY_ZERO KEIL_PARAMS KEIL_ENTRY KEIL_BANK
 
 %type <yyint> Interrupt_storage
 %type <attr> attribute_specifier_sequence attribute_specifier_sequence_opt attribute_specifier attribute_list attribute
@@ -2225,6 +2240,19 @@ function_attributes
                      { $$ = keilParams (S_XDATA, $3, NULL); }
    |  KEIL_PARAMS '(' keil_space ',' constant_expr ',' constant_expr ')'
                      { $$ = keilParams ($3, $5, $7); }
+   |  KEIL_BANK '(' constant_expr ')'
+                     { $$ = keilBank ($3, NULL); }
+   |  KEIL_BANK '(' constant_expr ',' constant_expr ')'
+                     { $$ = keilBank ($3, $5); }
+   |  KEIL_ENTRY '(' constant_expr ')'
+                     {
+                       unsigned long addr = ulFromVal (constExprValue ($3, true));
+                       if (addr > 0xffff)
+                         werror (E_C51_INTERFACE, "__keil_entry requires a 16-bit CODE address");
+                       $$ = newLink (SPECIFIER);
+                       FUNC_KEIL_IMPORT ($$) = 1;
+                       FUNC_KEIL_ENTRY ($$) = addr;
+                     }
    |  ACALL          {  $$ = newLink (SPECIFIER);
                         FUNC_ACALL($$) = 1;
                      }

@@ -777,7 +777,6 @@ setarea(void)
 
 
 /* sdld specific */
-a_uint lnksect2 (struct area *tap, int locIndex);
 unsigned long codemap8051[524288];
 unsigned long xdatamap[131216];
 struct area *dseg_ap = NULL;
@@ -890,7 +889,7 @@ VOID lnkarea2 (void)
                 {
                         lnksect2(ap, locIndex);
                 }
-                else /* Relocatable sections */
+                else if (!TARGET_IS_8051 || !c51_place(ap)) /* Ordinary relocatable sections */
                 {
                         if (ap->a_bset == 0)
                         {
@@ -1169,6 +1168,8 @@ a_uint lnksect2 (struct area *tap, int locIndex)
                         }
                         else if (locIndex == 1)
                         {
+                                if (TARGET_IS_8051)
+                                        c51_check_range(taxp->a_addr, taxp->a_size);
                                 allocate_space(taxp->a_addr, taxp->a_size, tap->a_id, codemap8051, sizeof (codemap8051));
                         }
                         else if (locIndex == 2)

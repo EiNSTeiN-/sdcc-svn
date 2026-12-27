@@ -2,6 +2,7 @@
 #include "common.h"
 #include "ralloc.h"
 #include "gen.h"
+#include "dbuf_string.h"
 
 static set *privateInterfaces;
 
@@ -33,7 +34,8 @@ c51Interfaces (FILE *of)
     {
       sym_link *t = sym->type;
       value *arg;
-      if (!IS_FUNC (t) || !FUNC_KEIL_SPACE (t) || (!sym->used && !FUNC_HASBODY (t)))
+      if (!IS_FUNC (t) || (!FUNC_KEIL_SPACE (t) && !FUNC_KEIL_IMPORT (t) && !FUNC_KEIL_GATE (t)) ||
+          (!sym->used && !FUNC_HASBODY (t)))
         continue;
       if (!marked)
         {
@@ -48,10 +50,18 @@ c51Interfaces (FILE *of)
           fprintf (of, ";!C51 reserve %c %u %u\n",
                    FUNC_KEIL_SPACE (t) == S_XDATA ? 'X' : 'I', FUNC_KEIL_BASE (t), size);
         }
+      if (FUNC_KEIL_GATE (t) && FUNC_HASBODY (t))
+        fprintf (of, ";!C51 bank %u %u\n", FUNC_KEIL_BANK (t), FUNC_KEIL_TAGGED (t));
       if (IS_STATIC (sym->etype))
         continue;
+      if (FUNC_KEIL_IMPORT (t))
+        fprintf (of, ";!C51 import %s %u\n", sym->rname, FUNC_KEIL_ENTRY (t));
       fprintf (of, ";!C51 abi %s %u/%u/%u/%u/", sym->rname, FUNC_KEIL_SPACE (t),
                FUNC_KEIL_BASE (t), FUNC_KEIL_REGS (t), FUNC_CARRY_ZERO (t));
+      if (FUNC_KEIL_GATE (t))
+        fprintf (of, "gate%u.%u.%u/", FUNC_KEIL_BANK (t), FUNC_KEIL_TAGGED (t), FUNC_KEIL_TAG (t));
+      if (FUNC_KEIL_IMPORT (t))
+        fprintf (of, "entry%u/", FUNC_KEIL_ENTRY (t));
       c51Type (of, t->next);
       for (arg = FUNC_ARGS (t); arg; arg = arg->next)
         {
@@ -71,8 +81,6 @@ c51HomeParameters (symbol *sym)
   unsigned address = FUNC_KEIL_BASE (type);
   value *arg;
   int space = FUNC_KEIL_SPACE (type);
-  if (IS_STATIC (sym->etype))
-    addSet (&privateInterfaces, sym);
   if (!FUNC_KEIL_REGS (type))
     return;
   if (space == S_XDATA)
@@ -98,4 +106,42 @@ c51HomeParameters (symbol *sym)
             }
         }
     }
+}
+
+/* Keep all references, including those in the defining module, on
+   the common entry. Only the gate itself can see the window label.
+   The linker supplies the device-specific operands and bank bases. */
+void
+c51FunctionEntry (symbol *sym, struct dbuf_s *out)
+{
+  sym_link *t = sym->type;
+  if (FUNC_KEIL_IMPORT (t))
+    werror (E_C51_INTERFACE, "__keil_entry binds an external declaration and cannot have a body");
+  if (IS_STATIC (sym->etype) && (FUNC_KEIL_SPACE (t) || FUNC_KEIL_GATE (t)))
+    addSet (&privateInterfaces, sym);
+  if (!FUNC_KEIL_GATE (t))
+    {
+      emitcode ("", "%s:", sym->rname);
+      return;
+    }
+
+  dbuf_printf (out, "\t.area C51GATES (CODE)\n%s:\n", sym->rname);
+  if (FUNC_KEIL_TAGGED (t))
+    dbuf_append_str (out, "\tpush\t__c51_marker\n");
+  dbuf_printf (out,
+               "\tmov\ta,__c51_selector\n"
+               "\torl\ta,#__c51_strobe\n"
+               "\tpush\tacc\n"
+               "\tanl\ta,#__c51_keep\n"
+               "\torl\ta,#__c51_select_%u\n"
+               "\tmov\t__c51_selector,a\n", FUNC_KEIL_BANK (t));
+  if (FUNC_KEIL_TAGGED (t))
+    dbuf_printf (out, "\tmov\t__c51_marker,#0x%02x\n", FUNC_KEIL_TAG (t));
+  dbuf_printf (out, "\tlcall\t__c51_body%s\n\tpop\t__c51_selector\n", sym->rname);
+  if (FUNC_KEIL_TAGGED (t))
+    dbuf_append_str (out, "\tpop\t__c51_marker\n");
+  dbuf_printf (out, "\tret\n\t.area C51B%u (CODE)\n", FUNC_KEIL_BANK (t));
+  if (!IS_STATIC (sym->etype))
+    dbuf_printf (out, "\t.globl __c51_body%s\n", sym->rname);
+  emitcode ("", "__c51_body%s:", sym->rname);
 }

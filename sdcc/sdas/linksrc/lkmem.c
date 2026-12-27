@@ -502,6 +502,9 @@ int summary2(struct area * areap)
     _Mem XRam= {0xffff, 0, 0, 65536, "EXTERNAL RAM",    0x0100};
     _Mem Rom=  {0xffff, 0, 0, 65536, "ROM/EPROM/FLASH", 0x0200};
 
+    if (TARGET_IS_8051)
+        Rom.Max = c51_code_limit(); /* Linear address limit. Each C51 window is checked separately. */
+
     if(rflag) /*For the DS390*/
     {
         XRam.Max=0x1000000; /*24 bits*/
