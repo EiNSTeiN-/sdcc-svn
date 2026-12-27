@@ -257,6 +257,27 @@ uint16_t nohome(uint16_t, uint8_t *, uint16_t, callback)
 * `__keil_reverse` stores the last register argument first. Here the callee writes R4 and R5 at offsets 3 and 4, resets DPTR to 5900h, then writes R3, R2 and R1 at offsets 0 through 2. Each individual field stays high first.
 * `__keil_nohome` leaves the reserved prefix untouched. The callee receives the first word and pointer as ordinary register values. The caller writes only the length at offset 5 and callback at offset 7.
 
+The [dispatch test](sdcc/support/keil/trailing.c) passes a final byte in memory after two register bytes and a generic pointer. Its shared declaration is
+
+```c
+typedef const volatile void *source;
+extern void route(uint8_t kind, uint8_t channel, source data, uint8_t size)
+    __keil __keil_params(__xdata, 0x5cfa, 3, 14) __keil_entry(0x2650);
+```
+
+In `route(kind, channel, data, size)`, `kind` and `channel` occupy R7 and R5. The pointer takes R3:R2:R1, leaving R6 free for a previously sampled `size`. With `--keil-data --keil-helpers --opt-code-size`, the optimized long branch ends with
+
+```asm
+    mov   dptr,#(_next + 3)
+    lcall __keil_gptrload
+    mov   dptr,#0x5cff
+    mov   a,r6
+    movx  @dptr,a
+    ljmp  _route
+```
+
+In the short branch, `route(0, channel, 0, next.size)` clears R3:R2:R1 before rereading the volatile length, stores the byte, then clears ACC and R7. The simulator changes both fields between reads and checks that each branch uses the intended value. The direct sequence needs an addressable XDATA source, a final one-byte slot and no other values live across the call. R6 in this example is temporary. Only the declared prefix and outgoing memory arguments belong to the interface.
+
 The assembler keeps versioned `;!C51` records after the XH3 symbol table. The linker reserves the block and compares the address, space, register prefix and argument layout across C modules. A missing or conflicting declaration fails the link. A stock linker reports an undefined `__sdcc_c51_v1`. Assembly imports need separate checks. These records describe the binary interface and do not replace C type checking.
 
 ### Named register groups
@@ -295,6 +316,8 @@ _write:
     mov  b,r5
     ljmp __keil_write_word
 ```
+
+The MCS-51 port represents both `unsigned short` and `unsigned int` as 16-bit words. Returning the `uint16_t` helper result from either wrapper uses the same four-byte sequence after `LCALL`, `ff ae f0 22`. Conversions that change the value still use the normal conversion code.
 
 | Width | Groups in most-significant-byte-first order |
 | --- | --- |

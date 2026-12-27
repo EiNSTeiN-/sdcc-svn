@@ -66,6 +66,48 @@ def check_blocks(cwd, cc, sim, flags):
         expect(dump(out, 0x5550, 1)[0], 174, "active callback")
 
 
+def check_trailing(cwd, cc, sim, flags):
+    addr = compile_objects(cwd, cc, flags, ("trailing",))
+    base, slot = 0x59fc, 0x5cff
+    header = [base, base+1, base+2, 0x4801]
+    data = [base+3, base+4, base+5]
+    for bank in range(4):
+        for long in (False, True):
+            n = 0xa3 if long else 4
+            initial, setup = registers(bank, addr["stop"], {})
+            setup += [f"set mem xram {base} 1 0x47 0xfe 1 0x4a 0xff {n}",
+                      "set mem xram 0x4801 0xfd", "set mem xram 0x4b03 0xb7"]
+            reads = [base+6] + (data + [0x4b03] if long else []) + header
+            reads += data if long else [base+6]
+            expected = [("read", a) for a in reads] + [("write", slot)]
+            check_events(cwd, sim, addr["dispatch"], addr["route"], expected,
+                         [*range(slot-6, slot+10), *range(base, base+7), 0x4b03], setup)
+            # Change the pointer and size before the last access. A long
+            # message uses the new pointer and original size. A short one
+            # uses the new size and must leave the data slot unread.
+            out = simulate(cwd, sim, [*setup, f"break {addr['route']}", "break xram r 0x4801",
+                                      f"pc {addr['dispatch']}", "step 5000",
+                                      f"set mem xram {base+3} 1 0x49 0xb5 0xe2", "step 5000",
+                                      "dump /h iram 0 31 32", "dump /h sfr 224 224 1",
+                                      "dump /h sfr 128 131 4", f"dump /h xram {slot} {slot} 1"])
+            stop = f"Stop at 0x{addr['route']:06x}:"
+            if stop not in out or "xram[0x4801]" not in out:
+                raise AssertionError(out[-1200:])
+            out = out.rsplit(stop, 1)[1]
+            regs = dump(out, 0, 32)
+            k = bank*8
+            expect(regs[:k]+regs[k+8:], initial[:k]+initial[k+8:], "inactive register banks")
+            active = regs[k:k+8]
+            expect((active[7], active[5], active[1:4]),
+                   (0xb7 if long else 0, 0x3d, b"\xb5\x49\x01" if long else bytes(3)), "live prefix")
+            expect(dump(out, slot, 1)[0], n if long else 0xe2, "outgoing byte")
+            if "--keil-helpers" in flags and "--no-peep" not in flags:
+                if long:
+                    expect(active[6], n, "held length")
+                expect(dump(out, 224, 1)[0], n if long else 0, "ACC at tail call")
+                expect(dump(out, 128, 4)[1:], b"\x71\xff\x5c", "tail call SP and final DPTR")
+
+
 def check_block_errors(cwd, cc, stock):
     flags = ["-mmcs51", "--model-large", "--keil-data"]
     run(cwd, cc, *flags, "-c", HERE / "blocks.c")
@@ -315,6 +357,7 @@ def check_named(cwd, cc, sim, flags):
         for name, prefix, target, suffix in [
             ("field", "90 00 05 12", "_keil_read_at", "ff 22"),
             ("word", "12", "_keil_read_word", "ff ae f0 22"),
+            ("word_int", "12", "_keil_read_word", "ff ae f0 22"),
             ("write", "ec 8d f0 02", "_keil_write_word", ""),
             ("pair", "7d 01 7c 46 78 ff 02", "_keil_copy2", ""),
         ]:
@@ -344,7 +387,8 @@ def check_named(cwd, cc, sim, flags):
         expect(regs[7], contents[5], "byte returned in ACC")
         regs, acc, b, dptr, _, _ = call("_keil_read_at", pointer, ["set mem sfr 0x82 5 0"])
         expect((regs[1:4], acc, b, dptr), (b"\xfe\x46\x01", 0x56, 1, base+5), "live triple and offset")
-        expect(call("word", pointer, events=read[:2])[0][6:8], contents[:2], "caller of B:A getter")
+        for wrapper in ("word", "word_int"):
+            expect(call(wrapper, pointer, events=read[:2])[0][6:8], contents[:2], "caller of B:A getter")
         regs, acc, b, dptr, psw, _ = call("_keil_read_word", pointer)
         expect((b, acc, dptr, psw & 0xc4), (0xa9, 0xdb, base+1, 0xc0), "native word result")
         regs, acc, b, dptr, _, mem = call("write", {**pointer, 4: 0x7c, 5: 0xe5},

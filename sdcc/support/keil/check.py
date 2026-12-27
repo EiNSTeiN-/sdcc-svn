@@ -459,7 +459,7 @@ def check_control(cwd, cc, stock):
 
 
 def main():
-    from extended import (check_blocks, check_block_errors, check_banks, check_bank_errors,
+    from extended import (check_blocks, check_block_errors, check_trailing, check_banks, check_bank_errors,
                           check_moves, check_named, check_named_errors, check_groups)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
@@ -494,6 +494,7 @@ def main():
                         if mode == "--keil-data":
                             extended = [*flags, mode] + (["--keil-helpers"] if peep else [])
                             check_blocks(cwd, args.cc, args.sim, extended)
+                            check_trailing(cwd, args.cc, args.sim, extended)
                             check_banks(cwd, args.cc, args.sim, extended)
         check_bank_errors(cwd, args.cc, args.stock)
         check_named_errors(cwd, args.cc, args.stock)

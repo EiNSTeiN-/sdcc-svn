@@ -6,6 +6,7 @@ volatile __xdata __at(0x4220) uint16_t delta;
 
 uint8_t field(reader_ptr p) __keil { return _keil_read_at(p, 5); }
 uint16_t word(reader_ptr p) __keil { return _keil_read_word(p); }
+unsigned int word_int(reader_ptr p) __keil { return _keil_read_word(p); }
 void write(volatile uint8_t *p, uint16_t n) __keil { _keil_write_word(p, n); }
 uint32_t first(xptr p) __keil { return _keil_load_long0(p); }
 uint32_t second(xptr p) __keil { return _keil_load_long(p); }

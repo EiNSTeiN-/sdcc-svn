@@ -3590,6 +3590,32 @@ selectRegBank (short bank, bool keepFlags)
     }
 }
 
+/* A C51 caller can forward a single-use return value straight from the
+   callee. SDCC keeps a cast between unsigned short and unsigned int in
+   the iCode even when their representations are identical. Exclude
+   conversions that change the value, such as normalization to _Bool. */
+static iCode *
+c51ReturnedValue (iCode *call)
+{
+  iCode *ret = call->next;
+  operand *value = IC_RESULT (call);
+  if (!ret || !IS_ITEMP (value) || bitVectnBitsOn (OP_USES (value)) != 1)
+    return NULL;
+  if (IS_CAST_ICODE (ret) && isOperandEqual (IC_RIGHT (ret), value) && IS_ITEMP (IC_RESULT (ret)))
+    {
+      sym_link *src = operandType (value), *dest = operandType (IC_RESULT (ret));
+      if (!IS_INT (src) || !IS_INT (dest) || IS_UNSIGNED (src) != IS_UNSIGNED (dest) ||
+          getSize (src) != getSize (dest) || bitVectnBitsOn (OP_USES (IC_RESULT (ret))) != 1)
+        return NULL;
+      value = IC_RESULT (ret);
+      ret = ret->next;
+    }
+  if (!ret || ret->op != RETURN || !IC_LEFT (ret) || !isOperandEqual (value, IC_LEFT (ret)) ||
+      !ret->next || ret->next->op != LABEL || IC_LABEL (ret->next) != returnLabel)
+    return NULL;
+  return ret;
+}
+
 /*-----------------------------------------------------------------*/
 /* genCall - generates a call statement                            */
 /*-----------------------------------------------------------------*/
@@ -3603,6 +3629,7 @@ genCall (iCode * ic)
   bool accPushed = FALSE;
   bool resultInF0 = FALSE;
   bool assignResultGenerated = FALSE;
+  iCode *forward;
 
   D (emitcode (";", "genCall"));
 
@@ -3689,18 +3716,14 @@ genCall (iCode * ic)
      registers unchanged. Don't spill to the SDCC return registers here.
      The normal epilogue still runs, including any carry convention. */
   if (FUNC_ISKEIL (dtype) && currFunc && FUNC_ISKEIL (currFunc->type) &&
-      !ic->parmBytes && IS_ITEMP (IC_RESULT (ic)) &&
-      ic->next && ic->next->op == RETURN && IC_LEFT (ic->next) &&
-      ic->next->next && ic->next->next->op == LABEL && IC_LABEL (ic->next->next) == returnLabel &&
-      isOperandEqual (IC_RESULT (ic), IC_LEFT (ic->next)) &&
-      bitVectnBitsOn (OP_USES (IC_RESULT (ic))) == 1 &&
+      !ic->parmBytes && (forward = c51ReturnedValue (ic)) &&
       getSize (dtype->next) == getSize (currFunc->type->next) &&
       IS_BIT (dtype->next) == IS_BIT (currFunc->type->next) &&
       c51ResultReg (dtype->next) == c51ResultReg (currFunc->type->next))
     {
       if (FUNC_KEIL_RESULT (dtype))
         c51TransferResult (dtype, FALSE);
-      ic->next->generated = 1;
+      ic->next->generated = forward->generated = 1;
       assignResultGenerated = TRUE;
     }
   else if ((IS_ITEMP (IC_RESULT (ic)) &&
@@ -12606,6 +12629,134 @@ c51Read (iCode *ic)
   return POINTER_GET (ic) && IS_OP_LITERAL (IC_RIGHT (ic)) && !operandLitValue (IC_RIGHT (ic));
 }
 
+/* A directly addressable XDATA source can be loaded without destroying
+   the incoming argument registers, even for a field of a structure. */
+static operand *
+c51XdataSource (iCode *load)
+{
+  if (c51Read (load))
+    {
+      operand *src = IC_LEFT (load);
+      if (IS_FARPTR (operandType (src)) && c51Immediate (src) &&
+          !IS_BITFIELD (operandType (src)->next))
+        return src;
+    }
+  else if (IS_ASSIGN_ICODE (load) && IS_TRUE_SYMOP (IC_RIGHT (load)) &&
+           isOperandInFarSpace (IC_RIGHT (load)) && !IN_CODESPACE (SPEC_OCLS (OP_SYM_ETYPE (IC_RIGHT (load)))))
+    return IC_RIGHT (load);
+  return NULL;
+}
+
+static void
+c51LoadAddress (iCode *load, operand *src)
+{
+  aopOp (src, load, FALSE);
+  if (c51Read (load))
+    loadDptrFromOperand (src, FALSE);
+  freeAsmop (src, NULL, load, TRUE);
+}
+
+/* A fixed block often ends with a single volatile byte. If the
+   register prefix is already available apart from a final pointer
+   load, move it straight to its ABI registers and keep the byte in
+   the highest free register. For a null pointer, clear the triple
+   before sampling the byte. No XDATA access crosses another one. */
+static bool
+c51BlockByte (iCode *load)
+{
+  iCode *send, *store, *call;
+  operand *src, *tmp = IC_RESULT (load);
+  int reg[8] = {0}, held = -1, i;
+  unsigned used = 0, zero = 0, late = 0;
+  bool pointer, sent = FALSE;
+
+  if (_G.sendSet || !load->next || load->next->op != SEND || !IS_ITEMP (tmp) ||
+      bitVectnBitsOn (OP_USES (tmp)) != 1 || bitVectnBitsOn (OP_DEFS (tmp)) != 1)
+    return FALSE;
+  pointer = c51Generic (tmp);
+  if (!pointer && (operandSize (tmp) != 1 || IS_BIT (operandType (tmp))))
+    return FALSE;
+  src = c51XdataSource (load);
+  if (!src)
+    return FALSE;
+
+  for (store = load->next; store && store->op == SEND; store = store->next)
+    {
+      operand *v = IC_LEFT (store);
+      int size = operandSize (v);
+      unsigned mask = 0;
+      if (store->argreg < C51_ARG_BASE || store->argreg >= C51_NAMED_BASE)
+        return FALSE;
+      for (i = 0; i < size; i++)
+        mask |= 1u << c51ArgByte (store->argreg, i, FALSE);
+      used |= mask;
+      if (pointer && isOperandEqual (v, tmp) && mask == 0x0e)
+        {
+          sent = TRUE;
+          continue;
+        }
+      if (c51InRegisters (v))
+        c51MapRegs (reg, v, store->argreg, FALSE);
+      else if (IS_OP_LITERAL (v) && !IS_FLOAT (operandType (v)) && !operandLitValueUll (v))
+        {
+          if (size == 1)
+            late |= mask;
+          else
+            zero |= mask;
+        }
+      else
+        return FALSE;
+    }
+  if (!store || !IS_ASSIGN_ICODE (store) || !IS_PARM (IC_RESULT (store)) ||
+      !SPEC_ABSA (OP_SYM_ETYPE (IC_RESULT (store))) || operandSize (IC_RESULT (store)) != 1 ||
+      !(call = store->next) || call->op != CALL || !IS_SYMOP (IC_LEFT (call)) ||
+      FUNC_KEIL_SPACE (operandType (IC_LEFT (call))) != S_XDATA ||
+      bitVectnBitsOn (call->rMask) || call->parmBytes || IFFUNC_CALLEESAVES (currFunc->type))
+    return FALSE;
+
+  if (pointer)
+    {
+      operand *byte = IC_RIGHT (store);
+      if (!sent || !c51InRegisters (byte) || operandSize (byte) != 1)
+        return FALSE;
+      for (held = 7; held >= 2 && (used & (1u << held)); held--)
+        ;
+      if (held < 2)
+        return FALSE;
+      reg[held] = 1 + R0_IDX - OP_SYMBOL (byte)->regs[0]->rIdx;
+    }
+  else if (!isOperandEqual (IC_RIGHT (store), tmp))
+    return FALSE;
+
+  c51MoveRegs (reg);
+  if (zero)
+    {
+      emitcode ("clr", "a");
+      for (i = 7; i >= 0; i--)
+        if (zero & (1u << i))
+          emitcode ("mov", "r%d,a", i);
+    }
+  c51LoadAddress (load, src);
+  if (pointer)
+    emitcode ("lcall", "__keil_gptrload");
+  else
+    emitcode ("movx", "a,@dptr");
+  rtrackLoadDptrWithSym (OP_SYMBOL (IC_RESULT (store))->rname);
+  if (pointer)
+    emitcode ("mov", "a,r%d", held);
+  emitcode ("movx", "@dptr,a");
+  if (late)
+    {
+      emitcode ("clr", "a");
+      for (i = 7; i >= 0; i--)
+        if (late & (1u << i))
+          emitcode ("mov", "r%d,a", i);
+    }
+  for (send = load->next; send != call; send = send->next)
+    send->generated = 1;
+  return TRUE;
+}
+
 static bool
 c51ReturnOf (iCode *ic, operand *op)
 {
@@ -12666,9 +12817,7 @@ c51ForwardArgs (iCode *first)
   if (!call || call->op != CALL || !FUNC_ISKEIL (operandType (IC_LEFT (call))) || call->parmBytes)
     return FALSE;
   end = call->next;
-  if (c51ReturnOf (end, IC_RESULT (call)))
-    end = end->next;
-  if (!end || end->op != LABEL || IC_LABEL (end) != returnLabel)
+  if (!c51ReturnedValue (call) && (!end || end->op != LABEL || IC_LABEL (end) != returnLabel))
     return FALSE;
   c51MoveFromBank (reg);
   for (; first != send; first = first->next)
@@ -12785,6 +12934,39 @@ c51FreeTriple (iCode *ic, operand *tmp)
       break;
   freeBitVect (used);
   return r > R1_IDX;
+}
+
+/* Load a generic argument directly into the triple used by a direct
+   call. Every other operand must be an immediate, in either SEND
+   order, so the sender cannot need the triple as another source. */
+static bool
+c51PassSlot (iCode *load)
+{
+  iCode *send = NULL, *call;
+  operand *src, *tmp = IC_RESULT (load);
+  if (_G.sendSet || !load->next || load->next->op != SEND || !IS_ITEMP (tmp) ||
+      !c51Generic (tmp) || bitVectnBitsOn (OP_USES (tmp)) != 1 ||
+      bitVectnBitsOn (OP_DEFS (tmp)) != 1 || !c51FreeTriple (load, tmp))
+    return FALSE;
+  for (call = load->next; call && call->op == SEND; call = call->next)
+    {
+      if (!send && call->argreg >= C51_ARG_BASE && isOperandEqual (IC_LEFT (call), tmp) &&
+          c51ArgByte (call->argreg, 0, FALSE) == 1)
+        send = call;
+      else if (!c51Immediate (IC_LEFT (call)))
+        return FALSE;
+    }
+  if (!send || !call || call->op != CALL || !FUNC_ISKEIL (operandType (IC_LEFT (call))) ||
+      call->parmBytes || options.useXstack)
+    return FALSE;
+  src = c51XdataSource (load);
+  if (!src)
+    return FALSE;
+  saveRegisters (send);
+  c51LoadAddress (load, src);
+  emitcode ("lcall", "__keil_gptrload");
+  send->generated = 1;
+  return TRUE;
 }
 
 /* A typed XDATA slot load followed by a store and optionally a return
@@ -13347,7 +13529,8 @@ gen51Code (iCode * lic)
 
       if (options.keil_helpers && currFunc && FUNC_ISKEIL (currFunc->type))
         {
-          if ((ic->op == '=' || ic->op == GET_VALUE_AT_ADDRESS) && c51SlotTransfer (ic, FALSE))
+          if ((ic->op == '=' || ic->op == GET_VALUE_AT_ADDRESS) &&
+              ((!options.nopeep && (c51BlockByte (ic) || c51PassSlot (ic))) || c51SlotTransfer (ic, FALSE)))
             continue;
           if (ic->op == RECEIVE && (!ic->prev || ic->prev->op != RECEIVE) &&
               (c51SlotEntry (ic) || c51FieldAccess (ic)))
