@@ -59,3 +59,13 @@ void arm(void) __acall
 {
     armed = 0x57;
 }
+
+uint8_t step(uint8_t n) __keil __acall
+{
+    return n + 5;
+}
+
+void sample_status(uint16_t index)
+{
+    sampled = (uint8_t)index ^ 0xa5;
+}

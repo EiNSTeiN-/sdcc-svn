@@ -3188,6 +3188,15 @@ static void
 c51SendOne (operand *op, int lsb)
 {
   int i, reg[8] = {0};
+  /* The one-byte SFR at E0h *is* A. Using its register encoding keeps
+     the single read, including when the declaration is volatile. */
+  if (IS_TRUE_SYMOP (op) && AOP_SIZE (op) == 1 &&
+      SPEC_SCLS (OP_SYM_ETYPE (op)) == S_SFR && SPEC_ABSA (OP_SYM_ETYPE (op)) &&
+      SPEC_ADDR (OP_SYM_ETYPE (op)) == 0xe0)
+    {
+      emitcode ("mov", "r%d,a", lsb);
+      return;
+    }
   if (c51InRegisters (op))
     {
       c51MapRegs (reg, op, lsb, FALSE);
@@ -3211,18 +3220,53 @@ static void
 c51Send (set *sendSet)
 {
   iCode *sic;
+  iCode *constant[3];
+  int nconstant = 0;
   int i, n = 0, target[8], reg[8] = {0};
 
   saveRegisters (setFirstItem (sendSet));
   for (sic = setFirstItem (sendSet); sic; sic = setNextItem (sendSet))
     {
+      if (isOperandLiteral (IC_LEFT (sic)))
+        {
+          constant[nconstant++] = sic;
+          continue;
+        }
       if (!c51InRegisters (IC_LEFT (sic)))
         break;
       c51MapRegs (reg, IC_LEFT (sic), sic->argreg - C51_ARG_BASE, FALSE);
     }
   if (!sic)
     {
+      /* Literal arguments have no source registers. Emit them after
+         parallel moves, so a constant never destroys a live argument.
+         A zero byte can use CLR A followed by a register transfer. */
       c51MoveRegs (reg);
+      while (nconstant)
+        {
+          int best = 0;
+          operand *op;
+          int lsb;
+          for (i = 1; i < nconstant; i++)
+            if (operandSize (IC_LEFT (constant[i])) > operandSize (IC_LEFT (constant[best])) ||
+                (operandSize (IC_LEFT (constant[i])) == operandSize (IC_LEFT (constant[best])) &&
+                 constant[i]->argreg < constant[best]->argreg))
+              best = i;
+          sic = constant[best];
+          constant[best] = constant[--nconstant];
+          lsb = sic->argreg - C51_ARG_BASE;
+          op = IC_LEFT (sic);
+          aopOp (op, sic, FALSE);
+          if (AOP_SIZE (op) == 1 && operandLitValue (op) == 0)
+            {
+              emitcode ("clr", "a");
+              emitcode ("mov", "r%d,a", lsb);
+            }
+          else
+            for (i = AOP_SIZE (op) - 1; i >= 0; i--)
+              emitcode ("mov", "r%d,%s", C51_REG (lsb, i), aopGet (op, i, FALSE, FALSE));
+          freeAsmop (op, NULL, sic, TRUE);
+        }
       return;
     }
 
@@ -3519,8 +3563,23 @@ genCall (iCode * ic)
       selectRegBank (FUNC_REGBANK (currFunc->type), IS_BIT (etype));
     }
 
-  /* if we need assign a result value */
-  if ((IS_ITEMP (IC_RESULT (ic)) &&
+  /* A call followed immediately by return can forward the active result
+     registers unchanged. Don't spill to the SDCC return registers here.
+     The normal epilogue still runs, including any carry convention. */
+  if (FUNC_ISKEIL (dtype) && currFunc && FUNC_ISKEIL (currFunc->type) &&
+      !ic->parmBytes && IS_ITEMP (IC_RESULT (ic)) &&
+      ic->next && ic->next->op == RETURN && IC_LEFT (ic->next) &&
+      ic->next->next && ic->next->next->op == LABEL && IC_LABEL (ic->next->next) == returnLabel &&
+      isOperandEqual (IC_RESULT (ic), IC_LEFT (ic->next)) &&
+      bitVectnBitsOn (OP_USES (IC_RESULT (ic))) == 1 &&
+      getSize (dtype->next) == getSize (currFunc->type->next) &&
+      IS_BIT (dtype->next) == IS_BIT (currFunc->type->next) &&
+      c51ResultReg (dtype->next) == c51ResultReg (currFunc->type->next))
+    {
+      ic->next->generated = 1;
+      assignResultGenerated = TRUE;
+    }
+  else if ((IS_ITEMP (IC_RESULT (ic)) &&
        !IS_BIT (OP_SYM_ETYPE (IC_RESULT (ic))) &&
        (OP_SYMBOL (IC_RESULT (ic))->nRegs ||
         OP_SYMBOL (IC_RESULT (ic))->accuse ||
@@ -12117,9 +12176,12 @@ c51Receive (iCode *first)
   for (ic = last; ; ic = ic->prev)
     {
       int lsb = ic->argreg - C51_ARG_BASE;
-      for (i = operandSize (IC_RESULT (ic)) - 1; i >= 0; i--)
+      operand *op = IC_RESULT (ic);
+      int size = operandSize (op);
+      for (i = size - 1; i >= 0; i--)
         {
-          emitcode ("mov", "a,r%d", C51_REG (lsb, i));
+          int offset = IS_TRUE_SYMOP (op) && objectInC51Order (op) ? size - 1 - i : i;
+          emitcode ("mov", "a,r%d", C51_REG (lsb, offset));
           emitpush ("acc");
         }
       if (ic == first)
@@ -12132,7 +12194,7 @@ c51Receive (iCode *first)
       for (i = 0; i < AOP_SIZE (op); i++)
         {
           emitpop ("acc");
-          aopPut (op, "a", i);
+          aopPut (op, "a", isKeilObject (op) ? AOP_SIZE (op) - 1 - i : i);
         }
       freeAsmop (op, NULL, ic, TRUE);
     }
@@ -12157,6 +12219,22 @@ genReceive (iCode * ic)
 
   if (ic->argreg == 1)
     {
+      operand *op = IC_RESULT (ic);
+      if (size > 1 && size <= 4 && IS_TRUE_SYMOP (op) &&
+          isOperandVolatile (op, FALSE) && objectInC51Order (op))
+        {
+          /* DPTR may be needed to address the destination. Save the
+             incoming bytes so the high byte can be written first. */
+          for (offset = 0; offset < size; offset++)
+            emitpush (fReturn[offset]);
+          aopOp (op, ic, FALSE);
+          while (offset)
+            {
+              emitpop ("acc");
+              aopPut (op, "a", --offset);
+            }
+          goto release;
+        }
       /* first parameter */
       if ((isOperandInFarSpace (IC_RESULT (ic)) ||
            isOperandInPagedSpace (IC_RESULT (ic))) && (OP_SYMBOL (IC_RESULT (ic))->isspilt || IS_TRUE_SYMOP (IC_RESULT (ic))))
@@ -12277,7 +12355,7 @@ genDummyRead (iCode * ic)
           offset = 0;
           while (size--)
             {
-              MOVA (aopGet (op, offset, FALSE, FALSE));
+              MOVA (aopGet (op, isKeilObject (op) ? size : offset, FALSE, FALSE));
               offset++;
             }
         }
@@ -12301,7 +12379,7 @@ genDummyRead (iCode * ic)
           offset = 0;
           while (size--)
             {
-              MOVA (aopGet (op, offset, FALSE, FALSE));
+              MOVA (aopGet (op, isKeilObject (op) ? size : offset, FALSE, FALSE));
               offset++;
             }
         }
@@ -12369,6 +12447,412 @@ genEndCritical (iCode * ic)
       emitpop ("psw");          /* restore ea via c in psw on top of stack */
       emitcode ("mov", "ea,c");
     }
+}
+
+static bool
+c51Generic (operand *op)
+{
+  return op && IS_GENPTR (operandType (op)) && !IS_FUNCPTR (operandType (op));
+}
+
+static bool
+c51Slot (operand *op)
+{
+  return IS_TRUE_SYMOP (op) && c51Generic (op) && isOperandInFarSpace (op) &&
+    !IN_CODESPACE (SPEC_OCLS (OP_SYM_ETYPE (op)));
+}
+
+static bool
+c51Read (iCode *ic)
+{
+  return POINTER_GET (ic) && IS_OP_LITERAL (IC_RIGHT (ic)) && !operandLitValue (IC_RIGHT (ic));
+}
+
+static bool
+c51ReturnOf (iCode *ic, operand *op)
+{
+  return ic && ic->op == RETURN && IC_LEFT (ic) && isOperandEqual (IC_LEFT (ic), op);
+}
+
+static const char *
+c51AccumulatorOp (int op)
+{
+  switch (op)
+    {
+    case BITWISEAND: return "anl";
+    case '|': return "orl";
+    case '^': return "xrl";
+    case '+': return "add";
+    default: return NULL;
+    }
+}
+
+/* Small register-only expressions can use the incoming registers directly
+   as sources and A as the accumulator. Avoid copying arguments into local
+   scratch registers only to copy the result back out. Check the complete
+   straight-line expression before emitting its first instruction. */
+static int
+c51ByteArg (iCode *first, operand *op)
+{
+  iCode *ic;
+  for (ic = first; ic && ic->op == RECEIVE; ic = ic->next)
+    if (isOperandEqual (op, IC_RESULT (ic)))
+      return ic->argreg - C51_ARG_BASE;
+  return -1;
+}
+
+static bool
+c51ByteExpression (iCode *first)
+{
+  iCode *ic, *start;
+  operand *acc = NULL;
+  int pass;
+
+  if ((first->prev && first->prev->op == RECEIVE) ||
+      !IS_INTEGRAL (currFunc->type->next) || IS_BIT (currFunc->type->next) ||
+      getSize (currFunc->type->next) != 1)
+    return FALSE;
+  for (start = first; start && start->op == RECEIVE; start = start->next)
+    if (!c51InRegisters (IC_RESULT (start)) || operandSize (IC_RESULT (start)) != 1 ||
+        !IS_INTEGRAL (operandType (IC_RESULT (start))))
+      return FALSE;
+  for (pass = 0; pass < 2; pass++)
+    {
+      acc = NULL;
+      for (ic = start; ic && ic->op != RETURN; ic = ic->next)
+        {
+          const char *inst;
+          operand *left, *right;
+          int source;
+          inst = c51AccumulatorOp (ic->op);
+          if (!inst)
+            return FALSE;
+          if (!IS_ITEMP (IC_RESULT (ic)) || operandSize (IC_RESULT (ic)) != 1 ||
+              !IS_INTEGRAL (operandType (IC_RESULT (ic))) ||
+              bitVectnBitsOn (OP_USES (IC_RESULT (ic))) != 1)
+            return FALSE;
+          left = IC_LEFT (ic);
+          right = IC_RIGHT (ic);
+          if (acc && isOperandEqual (right, acc))
+            left = IC_RIGHT (ic), right = IC_LEFT (ic);
+          if (acc && !isOperandEqual (left, acc))
+            return FALSE;
+          if (!acc)
+            {
+              int initial = c51ByteArg (first, left);
+              if (initial < 0)
+                return FALSE;
+              if (pass)
+                emitcode ("mov", "a,r%d", initial);
+            }
+          source = c51ByteArg (first, right);
+          if (source < 0 && !IS_OP_LITERAL (right))
+            return FALSE;
+          if (pass)
+            {
+              if (source >= 0)
+                emitcode (inst, "a,r%d", source);
+              else
+                emitcode (inst, "a,#0x%02x", (unsigned)operandLitValueUll (right) & 255);
+            }
+          acc = IC_RESULT (ic);
+        }
+      if (!acc || !c51ReturnOf (ic, acc))
+        return FALSE;
+    }
+  emitcode ("mov", "r7,a");
+  genRet (ic, NULL);
+  for (; first != ic->next; first = first->next)
+    first->generated = 1;
+  return TRUE;
+}
+
+/* An explicit helper call must not corrupt an unrelated live register.
+   The loaded triple can replace a temporary whose other uses are folded
+   into the same operation. */
+static bool
+c51FreeTriple (iCode *ic, operand *tmp)
+{
+  int r;
+  bitVect *used = mcs51_rUmaskForOp (tmp);
+  for (r = R3_IDX; r <= R1_IDX; r++)
+    if (bitVectBitValue (ic->rMask, r) && !bitVectBitValue (used, r))
+      break;
+  freeBitVect (used);
+  return r > R1_IDX;
+}
+
+/* A typed XDATA slot load followed by a store and optionally a return
+   consumes one snapshot. The memory pointer in DPTR is two bytes wide.
+   Only the value in R3:R2:R1 is a generic pointer. */
+static bool
+c51SlotTransfer (iCode *ic, bool received)
+{
+  iCode *next = ic->next, *ret = NULL;
+  operand *src, *tmp = IC_RESULT (ic);
+  bool indirect = c51Read (ic);
+  bool post = FALSE;
+  unsigned amount = 0;
+
+  if (!next || !IS_ITEMP (tmp) || !c51Generic (tmp) || bitVectnBitsOn (OP_DEFS (tmp)) != 1)
+    return FALSE;
+  if (indirect)
+    {
+      src = IC_LEFT (ic);
+      if (!IS_FARPTR (operandType (src)) || !IS_GENPTR (operandType (src)->next))
+        return FALSE;
+    }
+  else if (ic->op == '=' && !POINTER_SET (ic) && c51Slot (IC_RIGHT (ic)))
+    src = IC_RIGHT (ic);
+  else
+    return FALSE;
+
+  if (c51ReturnOf (next, tmp) && bitVectnBitsOn (OP_USES (tmp)) == 1)
+    ret = next;
+  else if (next->op == '=' && c51Slot (IC_RESULT (next)) && isOperandEqual (IC_RIGHT (next), tmp))
+    {
+      if (c51ReturnOf (next->next, tmp))
+        ret = next->next;
+      if (bitVectnBitsOn (OP_USES (tmp)) != (ret ? 2 : 1) ||
+          (!ret && !c51FreeTriple (next, tmp)))
+        return FALSE;
+    }
+  else if ((next->op == '+' || next->op == '-') && isOperandEqual (IC_LEFT (next), tmp) &&
+           IS_OP_LITERAL (IC_RIGHT (next)) && bitVectnBitsOn (OP_USES (tmp)) == 2)
+    {
+      /* Only a post-update returning the previous value requests the
+         C51 low-store-before-high-read operation. */
+      ret = next->next;
+      if (indirect || IS_ITEMP (IC_RESULT (next)))
+        {
+          if (!ret || ret->op != '=' || (!!POINTER_SET (ret) != indirect) ||
+              !isOperandEqual (IC_RESULT (ret), src) ||
+              !isOperandEqual (IC_RIGHT (ret), IC_RESULT (next)) ||
+              !IS_ITEMP (IC_RESULT (next)) || bitVectnBitsOn (OP_USES (IC_RESULT (next))) != 1)
+            return FALSE;
+          ret = ret->next;
+        }
+      else if (!isOperandEqual (IC_RESULT (next), src))
+        return FALSE;
+      if (!c51ReturnOf (ret, tmp))
+        return FALSE;
+      amount = (unsigned)operandLitValueUll (IC_RIGHT (next));
+      if (next->op == '-')
+        amount = -amount;
+      post = TRUE;
+    }
+  else
+    return FALSE;
+
+  if (received)
+    {
+      if (!indirect || bitVectnBitsOn (OP_USES (src)) != (post ? 2 : 1))
+        return FALSE;
+      emitcode ("mov", "dpl,r7");
+      emitcode ("mov", "dph,r6");
+      ic->generated = 1;
+    }
+  else
+    {
+      aopOp (src, ic, FALSE);
+      if (indirect)
+        loadDptrFromOperand (src, FALSE);
+      freeAsmop (src, NULL, ic, TRUE);
+    }
+  if (post)
+    {
+      emitcode ("mov", "b,#0x%02x", amount & 255);
+      emitcode ("mov", "a,#0x%02x", (amount >> 8) & 255);
+      emitcode ("lcall", "__keil_gptrpost");
+      if (next->next != ret)
+        next->next->generated = 1;
+    }
+  else
+    {
+      emitcode ("lcall", "__keil_gptrload");
+      if (ret != next)
+        {
+          rtrackLoadDptrWithSym (OP_SYMBOL (IC_RESULT (next))->rname);
+          emitcode ("lcall", "__keil_gptrstore");
+        }
+    }
+  next->generated = 1;
+  if (ret)
+    {
+      genRet (ret, NULL);
+      ret->generated = 1;
+    }
+  return TRUE;
+}
+
+/* An entry receiving a slot address already has it in R6:R7, and a
+   generic value in either argument position already occupies R3:R2:R1.
+   A store-only function can pass both straight through to the primitive. */
+static bool
+c51SlotEntry (iCode *ic)
+{
+  iCode *receive = ic, *store = ic->next;
+  operand *first = IC_RESULT (ic);
+  bool indirect = ic->argreg == C51_ARG_BASE + 7;
+  if (!store || !c51InRegisters (first))
+    return FALSE;
+  if (indirect)
+    {
+      if (!IS_FARPTR (operandType (first)))
+        return FALSE;
+      if (c51Read (store) && isOperandEqual (IC_LEFT (store), first))
+        return c51SlotTransfer (store, TRUE);
+      if (store->op != RECEIVE)
+        return FALSE;
+      receive = store;
+      store = receive->next;
+    }
+  if (receive->argreg != C51_ARG_BASE + 1 || !c51InRegisters (IC_RESULT (receive)) ||
+      !store || store->op != '=' || !isOperandEqual (IC_RIGHT (store), IC_RESULT (receive)) ||
+      !store->next || store->next->op != LABEL || IC_LABEL (store->next) != returnLabel)
+    return FALSE;
+  if (indirect)
+    {
+      if (!POINTER_SET (store) || !isOperandEqual (IC_RESULT (store), first))
+        return FALSE;
+      emitcode ("mov", "dpl,r7");
+      emitcode ("mov", "dph,r6");
+    }
+  else if (c51Slot (IC_RESULT (store)))
+    rtrackLoadDptrWithSym (OP_SYMBOL (IC_RESULT (store))->rname);
+  else
+    return FALSE;
+  emitcode ("lcall", "__keil_gptrstore");
+  receive->generated = store->generated = 1;
+  return TRUE;
+}
+
+/* Follow the typed address calculation through constant field offsets.
+   The register pointer must be the only live input except for the value
+   of a setter. A preceding publication uses the same live triple. */
+static bool
+c51FieldAccess (iCode *first)
+{
+  iCode *ic = first, *store = NULL, *put = NULL, *end, *mask = NULL;
+  operand *ptr, *value;
+  unsigned offset = 0;
+  int size;
+
+  if (ic->argreg != C51_ARG_BASE + 1)
+    {
+      put = ic;
+      ic = ic->next;
+    }
+  if (!ic || ic->op != RECEIVE || ic->argreg != C51_ARG_BASE + 1)
+    return FALSE;
+  ptr = IC_RESULT (ic);
+  if (!c51Generic (ptr) || !c51InRegisters (ptr))
+    return FALSE;
+  ic = ic->next;
+  if (!put && ic && ic->op == RECEIVE)
+    {
+      put = ic;
+      ic = ic->next;
+    }
+  if (!put && ic && ic->op == '=' && !POINTER_SET (ic) && c51Slot (IC_RESULT (ic)) &&
+      isOperandEqual (IC_RIGHT (ic), ptr))
+    {
+      store = ic;
+      ic = ic->next;
+    }
+  if (bitVectnBitsOn (OP_USES (ptr)) != (store ? 2 : 1))
+    return FALSE;
+  while (ic && (ic->op == '+' || ic->op == '-') && isOperandEqual (IC_LEFT (ic), ptr) &&
+         IS_OP_LITERAL (IC_RIGHT (ic)))
+    {
+      unsigned step = (unsigned)operandLitValueUll (IC_RIGHT (ic));
+      ptr = IC_RESULT (ic);
+      if (!IS_ITEMP (ptr) || !c51Generic (ptr) || bitVectnBitsOn (OP_USES (ptr)) != 1)
+        return FALSE;
+      offset = (offset + (ic->op == '+' ? step : -step)) & 0xffff;
+      ic = ic->next;
+    }
+  if (!ic || !ic->next || IS_BITFIELD (operandType (ptr)->next))
+    return FALSE;
+  end = ic->next;
+  if (put)
+    {
+      value = IC_RESULT (put);
+      if (!c51InRegisters (value) || bitVectnBitsOn (OP_USES (value)) != 1 ||
+          !POINTER_SET (ic) || !isOperandEqual (IC_RESULT (ic), ptr) ||
+          !isOperandEqual (IC_RIGHT (ic), value) ||
+          end->op != LABEL || IC_LABEL (end) != returnLabel)
+        return FALSE;
+    }
+  else
+    {
+      if (!c51Read (ic) || !isOperandEqual (IC_LEFT (ic), ptr))
+        return FALSE;
+      value = IC_RESULT (ic);
+      if (!IS_ITEMP (value) || bitVectnBitsOn (OP_USES (value)) != 1)
+        return FALSE;
+      if (operandSize (value) == 1 && c51AccumulatorOp (end->op) &&
+          isOperandEqual (IC_LEFT (end), value) && IS_OP_LITERAL (IC_RIGHT (end)) &&
+          IS_ITEMP (IC_RESULT (end)) && operandSize (IC_RESULT (end)) == 1 &&
+          IS_INTEGRAL (operandType (IC_RESULT (end))) &&
+          bitVectnBitsOn (OP_USES (IC_RESULT (end))) == 1)
+        {
+          mask = end;
+          end = end->next;
+        }
+      if (!c51ReturnOf (end, mask ? IC_RESULT (mask) : value) || IS_BIT (currFunc->etype))
+        return FALSE;
+    }
+  size = operandSize (value);
+  if (!IS_INTEGRAL (operandType (value)) || (size != 1 && !(size == 2 && options.keil_data)) ||
+      size != getSize (operandType (ptr)->next))
+    return FALSE;
+
+  if (store)
+    {
+      rtrackLoadDptrWithSym (OP_SYMBOL (IC_RESULT (store))->rname);
+      emitcode ("lcall", "__keil_gptrstore");
+    }
+  if (offset && !put && size == 1)
+    {
+      emitcode ("mov", "dptr,#0x%04x", offset);
+      emitcode ("lcall", "__keil_gptrgetoff");
+    }
+  else
+    {
+      if (offset)
+        {
+          emitcode ("mov", "a,#0x%02x", offset & 255);
+          emitcode ("add", "a,r1");
+          emitcode ("mov", "r1,a");
+          emitcode ("mov", "a,#0x%02x", offset >> 8);
+          emitcode ("addc", "a,r2");
+          emitcode ("mov", "r2,a");
+        }
+      if (put)
+        {
+          int lsb = put->argreg - C51_ARG_BASE;
+          emitcode ("mov", "a,r%d", lsb - size + 1);
+          if (size == 2)
+            emitcode ("mov", "b,r%d", lsb);
+          emitcode ("lcall", size == 1 ? "__keil_gptrputbyte" : "__keil_gptrputword");
+        }
+      else
+        emitcode ("lcall", size == 1 ? "__keil_gptrgetbyte" : "__keil_gptrgetword");
+    }
+  if (!put)
+    {
+      if (mask)
+        emitcode (c51AccumulatorOp (mask->op), "a,#0x%02x", (unsigned)operandLitValueUll (IC_RIGHT (mask)) & 255);
+      emitcode ("mov", "r%d,a", 8 - size);
+      if (size == 2)
+        emitcode ("mov", "r7,b");
+      genRet (end, NULL);
+      end->generated = 1;
+    }
+  for (; first != end; first = first->next)
+    first->generated = 1;
+  return TRUE;
 }
 
 static bool
@@ -12520,6 +13004,19 @@ gen51Code (iCode * lic)
          do nothing */
       if (resultRemat (ic) || ic->generated)
         continue;
+
+      if (ic->op == RECEIVE && currFunc && FUNC_ISKEIL (currFunc->type) &&
+          !options.nopeep && c51ByteExpression (ic))
+        continue;
+
+      if (options.keil_helpers && currFunc && FUNC_ISKEIL (currFunc->type))
+        {
+          if ((ic->op == '=' || ic->op == GET_VALUE_AT_ADDRESS) && c51SlotTransfer (ic, FALSE))
+            continue;
+          if (ic->op == RECEIVE && (!ic->prev || ic->prev->op != RECEIVE) &&
+              (c51SlotEntry (ic) || c51FieldAccess (ic)))
+            continue;
+        }
 
       /* A final load can target the C51 result directly. No other value
          is live across the return, and a volatile read still happens once. */

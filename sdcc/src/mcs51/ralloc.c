@@ -2163,6 +2163,18 @@ farSpacePackable (iCode * ic)
   return NULL;
 }
 
+/* A multi-byte volatile C object needs a distinct sample or commit.
+   Keep hardware SFRs on the port's existing device-specific path. */
+static bool
+c51Volatile (operand *op)
+{
+  return IS_TRUE_SYMOP (op) &&
+    (options.keil_data || (options.keil_gptr && IS_GENPTR (operandType (op)))) &&
+    !IS_AGGREGATE (operandType (op)) && !IS_FUNC (operandType (op)) &&
+    SPEC_SCLS (OP_SYM_ETYPE (op)) != S_SFR &&
+    IS_VOLATILE (operandType (op)) && operandSize (op) > 1;
+}
+
 /*-----------------------------------------------------------------*/
 /* packRegsForAssign - register reduction for assignment           */
 /*-----------------------------------------------------------------*/
@@ -2170,6 +2182,12 @@ static int
 packRegsForAssign (iCode * ic, eBBlock * ebp)
 {
   iCode *dic, *sic;
+
+  /* Arithmetic generators propagate carry from low to high. Keep the
+     final volatile assignment separate so genAssign can commit the
+     finished value in increasing memory order. */
+  if (c51Volatile (IC_RESULT (ic)))
+    return 0;
 
   if (!IS_ITEMP (IC_RIGHT (ic)) || OP_SYMBOL (IC_RIGHT (ic))->isind || OP_LIVETO (IC_RIGHT (ic)) > ic->seq)
     {
@@ -3375,6 +3393,49 @@ positionRegsReverse (eBBlock ** ebbs, int count)
       }
 }
 
+/* Insulate an arithmetic input from the order in which an instruction
+   generator happens to request bytes (notably for prefix ++ and --).
+   The new assignment reads the original in increasing address order. */
+static void
+c51Snapshot (eBBlock *block, iCode *ic, operand **input)
+{
+  operand *op = *input;
+  iCode *load;
+  if (!c51Volatile (op))
+    return;
+  load = newiCode ('=', NULL, op);
+  IC_RESULT (load) = newiTempOperand (operandType (op), 0);
+  *input = operandFromOperand (IC_RESULT (load));
+  bitVectUnSetBit (OP_USES (op), ic->key);
+  OP_USES (op) = bitVectSetBit (OP_USES (op), load->key);
+  OP_DEFS (*input) = bitVectSetBit (OP_DEFS (*input), load->key);
+  OP_USES (*input) = bitVectSetBit (OP_USES (*input), ic->key);
+  hTabAddItem (&iCodehTab, load->key, load);
+  addiCodeToeBBlock (block, load, ic);
+}
+
+static void
+c51VolatileReads (eBBlock *block)
+{
+  iCode *ic;
+  for (ic = block->sch; ic; ic = ic->next)
+    {
+      if (ic->op == IFX)
+        c51Snapshot (block, ic, &IC_COND (ic));
+      else if (ic->op == JUMPTABLE)
+        c51Snapshot (block, ic, &IC_JTCOND (ic));
+      else if (ic->op == SEND || ic->op == IPUSH)
+        c51Snapshot (block, ic, &IC_LEFT (ic));
+      else if (!SKIP_IC (ic) && ic->op != ADDRESS_OF && ic->op != GET_VALUE_AT_ADDRESS &&
+               ic->op != DUMMY_READ_VOLATILE &&
+               (ic->op != '=' || POINTER_SET (ic) || IS_TRUE_SYMOP (IC_RESULT (ic))))
+        {
+          c51Snapshot (block, ic, &IC_LEFT (ic));
+          c51Snapshot (block, ic, &IC_RIGHT (ic));
+        }
+    }
+}
+
 /*-----------------------------------------------------------------*/
 /* assignRegisters - assigns registers to each live range as need  */
 /*-----------------------------------------------------------------*/
@@ -3400,6 +3461,13 @@ mcs51_assignRegisters (ebbIndex * ebbi)
     }
   _G.allBitregs = findAllBitregs ();
   _G.allBankregs = findAllBankregs ();
+
+  if (options.keil_gptr)
+    {
+      for (i = 0; i < count; i++)
+        c51VolatileReads (ebbs[i]);
+      recomputeLiveRanges (ebbs, count, FALSE);
+    }
 
   /* change assignments this will remove some
      live ranges reducing some register pressure */

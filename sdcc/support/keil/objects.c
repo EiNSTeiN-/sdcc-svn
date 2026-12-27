@@ -27,6 +27,8 @@ void before(void) {}
 void after(void) {}
 void before_narrow(void) {}
 void after_narrow(void) {}
+void before_update(void) {}
+void after_update(void) {}
 void done(void) { facts[19] = 0x97; }
 void stop_here(void) { for (;;) {} }
 
@@ -74,9 +76,11 @@ void main(void)
     queued.size = 0x3c57;
     queued.done = done;
     queued.done();
+    before_update();
     total = 0x89abcdefUL;
     total += 0x102;
     specific = bytes + 1;
+    after_update();
     facts[20] = (uint8_t)(total >> 24);
     facts[21] = (uint8_t)(total >> 8);
     facts[22] = ++queued.size == 0x3c58;

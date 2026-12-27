@@ -5111,3 +5111,12 @@ replace {
 } by {
 	mov	r%1,a
 } if c51Function
+
+// ACALL and AJMP take the page from the same PC + 2. The linker still
+// checks the 11-bit target when the call is in tail position.
+replace {
+	acall	%1
+	ret
+} by {
+	ajmp	%1
+} if c51Function

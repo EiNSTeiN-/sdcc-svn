@@ -65,11 +65,13 @@ def trace(cwd, simulator, addr):
     check_events(cwd, simulator, addr["before"], addr["after"], expected, {0x4302})
 
 
-def check_events(cwd, simulator, start, stop, expected, guards=()):
-    commands = [f"break {start}", "run", f"break {stop}"]
+def check_events(cwd, simulator, start, stop, expected, guards=(), setup=None):
+    commands = list(setup) if setup else [f"break {start}", "run"]
+    commands.append(f"break {stop}")
     for location in sorted({a for _, a in expected} | set(guards)):
         commands.extend(f"break xram {k} {location}" for k in "rw")
-    output = simulate(cwd, simulator, commands + ["run"] * (len(expected) + 1))
+    commands.append(f"run {start}" if setup else "run")
+    output = simulate(cwd, simulator, commands + ["run"] * len(expected))
     events = [(k, int(a, 16)) for k, a in re.findall(
         r"Event .(read|write)' at xram\[0x([0-9a-f]+)\]", output)]
     expect(events, expected, "volatile access order")
@@ -110,6 +112,11 @@ def check_objects(cwd, cc, simulator, flags, mode):
     expect(dump(output, addr["table"], len(table)), table, "CODE pointer table")
     trace(cwd, simulator, addr)
     if order == "big":
+        # The arithmetic carry still propagates from low to high in
+        # registers. Both the complete sample and the commit go high first.
+        updates = [(kind, 0x4800+i) for kind in ("write", "read", "write") for i in range(4)]
+        updates += [("write", 0x4806), ("write", 0x4807)]
+        check_events(cwd, simulator, addr["before_update"], addr["after_update"], updates)
         reads = [("read", 0x4606), ("read", 0x4607)] * 5
         check_events(cwd, simulator, addr["before_narrow"], addr["after_narrow"], reads)
 
@@ -123,17 +130,45 @@ def check_mixed(cwd, cc):
         raise AssertionError(message)
 
 
-def check_registers(cwd, cc, simulator, flags, mode):
-    addr = compile_objects(cwd, cc, [*flags, mode], ("registers", "calls"))
+def check_registers(cwd, cc, simulator, flags, mode, helpers=False):
+    files = ("registers", "slots", "calls") if helpers else ("registers", "calls")
+    options = [*flags, mode]
+    if helpers:
+        options = [*flags, "--keil-helpers"] + ([mode] if mode == "--keil-data" else [])
+    addr = compile_objects(cwd, cc, options, files)
     order = "big" if mode == "--keil-data" else "little"
     code = (cwd / "calls.asm").read_text()
     if not re.search(r"^\s*acall\s+_arm\b", code, re.M):
         raise AssertionError("missing page-local call")
     if "--no-peep" not in flags:
-        start = addr["product"]
-        out = simulate(cwd, simulator, [f"dump /h rom {start} {start+9} 10"])
-        expect(dump(out, start, 10), bytes.fromhex("90 46 71 e0 75 f0 ff a4 ff 22"),
-               "optimized active-bank multiply")
+        address = lambda name: addr[name].to_bytes(2, "big")
+        page_jump = bytes([0x01 | ((addr["step"] >> 3) & 0xe0), addr["step"] & 255])
+        entries = {
+            "product": bytes.fromhex("90 46 71 e0 75 f0 ff a4 ff 22"),
+            "merge": bytes.fromhex("ef 54 f8 4d ff 22"),
+            "from_acc": bytes.fromhex("90 00 0c 12") + address("sample_status") + b"\xff\x22",
+            "preset": bytes.fromhex("e4 fb 7d 09 7f 03 02") + address("combine"),
+            "start_step": b"\xe4\xff" + page_jump,
+        }
+        if helpers:
+            entries["flags"] = bytes.fromhex("90 00 05 12") + address("_keil_gptrgetoff") + b"\xff\x22"
+        out = simulate(cwd, simulator, [f"dump /h rom {addr[k]} {addr[k]+len(v)-1} {len(v)}"
+                                        for k, v in entries.items()])
+        for name, body in entries.items():
+            expect(dump(out, addr[name], len(body)), body, "optimized " + name)
+    if helpers:
+        slots = (cwd / "slots.rel").read_text()
+        if not slots.startswith("XH3") or not (cwd / "slots.sym").exists():
+            raise AssertionError("missing ASxxxx slot object or symbols")
+        needed = {"__keil_gptrload", "__keil_gptrstore", "__keil_gptrgetoff", "__keil_gptrpost",
+                  "__keil_gptrputbyte", "__keil_gptrputword" if order == "big" else "__gptrput"}
+        imports = set(re.findall(r"^S (\w+) Ref", slots, re.M))
+        expect(imports, needed | {"_arm"}, "slot helper imports")
+        if "--no-peep" not in flags:
+            expect(addr["snapshot"] - addr["publish"], 28, "page-local publication size")
+        calls = (cwd / "registers.rel").read_text()
+        for helper in ("__keil_gptrgetword", "__keil_gptrputword"):
+            expect(helper in calls, order == "big", helper + " word layout")
 
     # Enter the compiled function with a synthetic caller-supplied register
     # file and return address. No matching C caller can conceal a wrong ABI.
@@ -156,12 +191,37 @@ def check_registers(cwd, cc, simulator, flags, mode):
             f"set mem xram 0x4680 {target[0]} {target[1]}",
             "set mem xram 0x4684 " + " ".join(map(str, word.to_bytes(2, order))),
             "set mem xram 0x4402 0x46 0x3b",
+            "set mem xram 0x4710 0x7e 0x13 0x65 0x79",
+            "set mem xram 0x47fe 0x01 0x43 0xff",
+            "set mem iram 0x24 0x80 0",
         ]
+        if name == "_keil_gptrpost":
+            # Exercise wrap in the assembly contract without forming an
+            # out-of-bounds C pointer. A:B is the unsigned displacement.
+            setup += ["set mem sfr 0x82 0xfe 0x47", f"set mem sfr 0xe0 {word >> 8}",
+                      f"set mem sfr 0xf0 {word & 255}", "set mem xram 0x47fe 0x7e 0xff 0xff"]
         commands = [f"run {start} {stop}", "dump /h iram 0 31 32",
                     "dump /h sfr 128 131 4", "dump /h sfr 208 208 1",
                     "dump /h sfr 224 224 1", "dump /h sfr 240 240 1"]
         for a, data in (writes or {}).items():
             commands.append(f"dump /h xram {a} {a+len(data)-1} {len(data)}")
+        if name == "publish":
+            commands.append("dump /h iram 0x25 0x25 1")
+        if helpers and bank == 2 and name in ("publish", "advance_slot", "route", "publish_flags",
+                                              "count", "update", "call_reader"):
+            reads = [("read", a) for a in range(0x4710, 0x4713)]
+            stores = [("write", a) for a in range(0x47fe, 0x4801)]
+            events = {
+                "publish": reads + stores + [("read", 0x4713), ("write", 0x4720)],
+                "advance_slot": [("read", 0x47fe), ("read", 0x4800), ("write", 0x4800),
+                                 ("read", 0x47ff), ("write", 0x47ff)],
+                "route": stores + [("read", 0x4403)],
+                "publish_flags": [("write", a) for a in range(0x47f0, 0x47f3)] + [("read", 0x4403)],
+                "count": [("read", 0x4402), ("read", 0x4403)],
+                "update": [("write", 0x4402), ("write", 0x4403)],
+                "call_reader": [("read", 0x4680), ("read", 0x4681), ("read", 0x4402)],
+            }
+            check_events(cwd, simulator, start, stop, events[name], setup=setup)
         check = f"{name}, bank {bank}"
 
         def verify(output):
@@ -189,6 +249,16 @@ def check_registers(cwd, cc, simulator, flags, mode):
                        check + " MUL flags")
             if name == "bridge":
                 expect(sfr[2], 0xfd, check + " native DPL")
+            if name == "merge" and "--no-peep" not in flags:
+                values[base+7] = 0xe5
+                expect(observed, values, check + " registers")
+                expect(dump(output, 224, 1)[0], 0xe5, check + " ACC")
+            if name == "_keil_gptrpost":
+                expect(sfr[2:], bytes.fromhex("ff 47"), check + " slot cursor")
+                expect(dump(output, 224, 1)[0], (word-1) >> 8, check + " new high byte")
+                expect(dump(output, 240, 1)[0], word & 255, check + " offset low byte")
+            if name == "publish":
+                expect(dump(output, 0x25, 1)[0] & 1, 1, check + " pending bit")
             if name == "read_remaining":
                 expected = ((word - 1) >> 8) & 255
                 expect(dump(output, 224, 1)[0], expected, check + " subtraction result")
@@ -216,8 +286,35 @@ def check_registers(cwd, cc, simulator, flags, mode):
         invoke("relay", ptr, {6: 0x5a, 7: 0x93}, writes={0x4402: (0x5a93).to_bytes(2, order)})
         invoke("call_reader", ptr, {7: 0x46})
         invoke("invoke", result={7: 0xe5})
+        invoke("mix", {7: 0xef}, {7: 0xf5})
+        invoke("preset", result={7: 12})
+        invoke("start_step", result={7: 5})
+        invoke("from_acc", result={7: 0xa9})
         invoke("finish", cy=1, writes={0x4672: bytes([0x57])})
         invoke("call_finish", result={7: 0x23})
+        if helpers:
+            slot = {6: 0x47, 7: 0xfe}
+            old = {3: 1, 2: 0x43, 1: 0xff}
+            moved = {0x47fe: bytes.fromhex("01 44 00")}
+            opaque = {0x47fe: bytes.fromhex("7e 13 65")}
+            invoke("publish", cy=1, writes={**opaque, 0x4720: bytes([0x79])})
+            invoke("snapshot", {6: 0x47, 7: 0x10}, {3: 0x7e, 2: 0x13, 1: 0x65}, writes=opaque)
+            invoke("snapshot", slot, old, writes={0x47fe: bytes.fromhex("01 43 ff")})
+            invoke("route", ptr, {7: 0x3b}, writes={0x47fe: bytes.fromhex("01 43 fe")})
+            invoke("advance_slot", result=old, writes=moved, cy=0)
+            invoke("advance_at", slot, old, writes=moved, cy=0)
+            invoke("read_slot", result=old)
+            invoke("read_slot_at", slot, old)
+            invoke("save_slot", ptr, writes={0x47fe: bytes.fromhex("01 43 fe")})
+            invoke("save_slot_at", {**slot, **ptr}, writes={0x47fe: bytes.fromhex("01 43 fe")})
+            invoke("flags", ptr, {7: 0x3b})
+            invoke("publish_flags", ptr, {7: 0x3b}, writes={0x47f0: bytes.fromhex("01 43 fe")})
+            invoke("set_flags", {**ptr, 5: 0x92}, writes={0x4403: b"\x92"})
+            invoke("set_byte", {**ptr, 7: 0x7a}, writes={0x43fe: b"\x7a"})
+            invoke("write_word", {**ptr, 4: 0xa5, 5: 0x0e}, writes={0x43fe: (0xa50e).to_bytes(2, order)})
+            for n in (1, 0x1289):
+                invoke("_keil_gptrpost", result={3: 0x7e, 2: 0xff, 1: 0xff, 0: n >> 8},
+                       word=n, cy=1, writes={0x47fe: b"\x7e" + (n-1).to_bytes(2, "big")})
     bank = 0
     invoke("bridge")
 
@@ -295,6 +392,7 @@ def main():
                     check_objects(cwd, args.cc, args.sim, flags, mode)
                     if model != "huge":
                         check_registers(cwd, args.cc, args.sim, flags, mode)
+                        check_registers(cwd, args.cc, args.sim, flags, mode, helpers=True)
         check_mixed(cwd, args.cc)
         check_signatures(cwd, args.cc)
         if args.stock:

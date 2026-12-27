@@ -12,7 +12,8 @@ Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com
 | Preserve volatile observations | Check reads and writes independently with simulator event breakpoints | Implemented for snapshots, aliased destinations, word fields and pointer reloads |
 | Bind register arguments, results and individual calls | Enter compiled functions directly from the simulator and check cross-unit calls in all four register banks | Implemented for the register subset below |
 | Carry a zero indicator alongside a register value | Observe the active pair, carry, flags and byte order | Implemented with `__keil __carry_zero` |
-| Generate calls to C51 pointer primitives | Check slot transfers, live pointers and ordered post-add | In progress |
+| Generate calls to C51 pointer primitives | Check slot transfers, live pointers and ordered post-add | Implemented with `--keil-helpers` |
+| Keep short register-only functions compact | Check complete entries for an accumulator read, a mask and merge, and tail calls | Implemented for the expressions below |
 | Qualify each firmware build | Check its layout, addresses, calling convention, linked size and observations | Per consumer |
 
 ## Building and testing
@@ -116,6 +117,31 @@ uint8_t item(const volatile frame *p, uint8_t i) { return p->payload[i]; }
 
 With `--keil-data`, a frame at XDATA 43fe places `count` at 4402. Assigning 6d72h stores 6d then 72. The generic getter reads the two bytes in that order, incrementing DPTR between calls. The pointer-only mode retains 72 then 6d. A normal nonbanked callback occupies two bytes with no memory selector. The test record has two generic pointers at offsets 0 and 3, a word at 6 and a callback at 8.
 
+### Observable access order
+
+```c
+volatile __xdata __at(0x4800) uint32_t total;
+volatile __xdata uint8_t *volatile __xdata __at(0x4806) specific;
+
+void advance(void)
+{
+    total = 0x89abcdefUL;
+    total += 0x0102;
+    specific = &bytes[1];
+}
+```
+
+In `--keil-data`, the simulator observes the following XDATA transactions. The addition samples the whole value before doing the arithmetic. Carry propagates from low to high in registers. The completed value is then written in increasing address order.
+
+| Operation | Address order | Bytes |
+| --- | --- | --- |
+| Initialize | 4800 through 4803 | 89 ab cd ef |
+| Read for the addition | 4800 through 4803 | 89 ab cd ef |
+| Store the sum | 4800 through 4803 | 89 ab ce f1 |
+| Assign the specific pointer | 4806 and 4807 | 42 ff |
+
+This policy applies to compiler-generated multi-byte volatile scalar samples and assignments in the selected high-first layout. Generic pointers follow that layout in both modes. The pointer-only option keeps ordinary SDCC behavior for other scalar types. Bitfields, peripheral SFRs, library calls and the optional slot post-update below have separate access rules. A multi-byte access can still be interrupted.
+
 ### Narrowing a field
 
 ```c
@@ -211,6 +237,190 @@ __bit finish(void) __keil
 ```
 
 This emits `ACALL _arm`, `SETB C`, `RET`. Apply `__acall` to a direct target when its address and the PC immediately after the call share the same 2 KiB page. Check both addresses after linking. Other calls keep their usual selection. The annotation is independent of the register and storage conventions.
+
+### Accumulator reads, byte expressions and tail calls
+
+```c
+__sfr __at(0xe0) sampled;
+extern void sample_status(uint16_t index);
+
+uint8_t from_acc(void) __keil
+{
+    sample_status(12);
+    return sampled;
+}
+
+extern uint8_t step(uint8_t n) __keil __acall;
+uint8_t start_step(void) __keil { return step(0); }
+```
+
+The direct byte SFR at e0h is the accumulator. Its name is immaterial. The compiler uses the one-byte register encoding for that read. Only use this interface if the callee guarantees a byte in ACC. When reading a field through a generic pointer, prefer the typed form in the next section.
+
+```asm
+_from_acc:
+    mov  dptr,#0x000c
+    lcall _sample_status
+    mov  r7,a
+    ret
+
+_merge:
+    mov  a,r7
+    anl  a,#0xf8
+    orl  a,r5
+    mov  r7,a
+    ret
+
+_start_step:
+    clr  a
+    mov  r7,a
+    ajmp _step
+```
+
+With optimization, `merge` above uses ACC and the two incoming byte registers, leaving R6 intact. The compiler can accumulate a single-use chain of byte additions, ANDs, ORs and XORs. A direct tail call with matching C51 results can pass the result straight to the caller. `__acall` allows `AJMP` in that position with the same page check. For a long tail call, `return combine(3, 9, 0);` loads zero into R3 via ACC, 9 into R5 and 3 into R7, then jumps with `LJMP`. Live arguments move before the literal loads.
+
+## C51 register helpers for typed pointers
+
+Add `--keil-helpers` to select short calls to the register primitives in [keil_slots.asm](sdcc/device/lib/mcs51/keil_slots.asm). This option defines `__SDCC_KEIL_HELPERS` and implies `--keil-generic-pointers`. Combine it with `--keil-data` for high-first words. It selects the same libraries and object layout marker as the corresponding data option. The compiler selects the calls inside `__keil` functions. Ordinary SDCC code generation handles expressions outside the matched forms.
+
+### Copying and returning a slot
+
+```c
+typedef struct {
+    byte_ptr mapping;
+    uint8_t count;
+} settings;
+
+volatile __xdata __at(0x4710) settings incoming;
+byte_ptr volatile __xdata __at(0x47fe) mapping;
+volatile __xdata __at(0x4720) uint8_t published;
+volatile __sbit __at(0x27) request;
+volatile __sbit __at(0x28) pending;
+
+__bit publish(void) __keil
+{
+    mapping = incoming.mapping;
+    published = incoming.count;
+    pending = request;
+    arm();
+    return 1;
+}
+
+byte_ptr snapshot(byte_ptr volatile __xdata *src) __keil
+{
+    byte_ptr p = *src;
+    mapping = p;
+    return p;
+}
+```
+
+The optimized `publish` takes 28 bytes with the page-local declaration of `arm` shown earlier. The first two calls use the full address range. The count is read only after the pointer store finishes.
+
+```asm
+    mov  dptr,#_incoming
+    lcall __keil_gptrload
+    mov  dptr,#_mapping
+    lcall __keil_gptrstore
+    mov  dptr,#(_incoming + 3)
+    movx a,@dptr
+    mov  dptr,#_published
+    movx @dptr,a
+    mov  c,_request
+    mov  _pending,c
+    acall _arm
+    setb c
+    ret
+```
+
+`snapshot` starts with `MOV DPL,R7` and `MOV DPH,R6` for the two-byte slot address. The loader returns the three-byte snapshot in R3, R2 and R1. The store preserves it for the return. A getter can also use `return mapping;` or `return *src;` and a setter can use `mapping = p;` or `*dst = p;`.
+
+### Reading a field through the incoming pointer
+
+```c
+typedef struct {
+    uint8_t prefix[3];
+    struct { uint8_t reserved[2], flags; } header;
+} packet;
+
+typedef volatile packet *packet_ptr;
+packet_ptr volatile __xdata visible;
+
+uint8_t flags(packet_ptr p) __keil
+{
+    return p->header.flags;
+}
+
+uint8_t publish_flags(packet_ptr p) __keil
+{
+    visible = p;
+    return p->header.flags & 0x7f;
+}
+```
+
+The two constant offsets become a single displacement of five. `flags` takes eight bytes. `publish_flags` uses the pointer still in the incoming registers. Reading `visible->header.flags` instead would request another volatile slot read.
+
+```asm
+_flags:
+    mov  dptr,#0x0005
+    lcall __keil_gptrgetoff
+    mov  r7,a
+    ret
+
+_publish_flags:
+    mov  dptr,#_visible
+    lcall __keil_gptrstore
+    mov  dptr,#0x0005
+    lcall __keil_gptrgetoff
+    anl  a,#0x7f
+    mov  r7,a
+    ret
+```
+
+A byte read `return *p;` with no displacement calls `__keil_gptrgetbyte`. A store `*p = value;` loads ACC from the value argument and can tail-jump to `__keil_gptrputbyte`. Setters can take their pointer first or second.
+
+With both `--keil-data` and `--keil-helpers`, the earlier `count` and `update` use the following common address calculation followed by their respective access. Crossing a low-byte boundary changes R2 and leaves the selector in R3 intact.
+
+```asm
+    mov  a,#4
+    add  a,r1
+    mov  r1,a
+    clr  a
+    addc a,r2
+    mov  r2,a
+
+    ; count
+    lcall __keil_gptrgetword
+    mov  r6,a
+    mov  r7,b
+    ret
+
+    ; update
+    mov  a,r6
+    mov  b,r7
+    ljmp __keil_gptrputword
+```
+
+### Post-update and helper contracts
+
+```c
+byte_ptr advance_slot(void) __keil { return mapping++; }
+byte_ptr advance_at(byte_ptr volatile __xdata *src) __keil { return (*src)++; }
+```
+
+`advance_slot` emits `MOV DPTR,#_mapping`, `MOV B,#1`, `CLR A` and `LJMP __keil_gptrpost`. The helper reads the selector and the old low byte, writes the new low byte, then reads and updates the high byte. It returns the original pointer. A raw helper test adds 0001h to the address in `7e ff ff` and gets `7e 00 00` in memory, the old triple in registers and carry set. This test exercises 16-bit machine wrap directly. Keep C pointer arithmetic within the permitted array bounds.
+
+The ASxxxx symbols below are exact. The installed libraries supply implementations. A fixed-address link may bind individual imports to existing CODE entries with matching contracts. Check the target's register effects and bus transactions before substituting a helper. R1 through R3 refer to the active register bank.
+
+| Import | Inputs | Outputs and effects of the supplied implementation |
+| --- | --- | --- |
+| `__keil_gptrload` | DPTR points to XDATA slot | R3, R2, R1 receive selector, high and low. ACC holds low. DPTR advances two |
+| `__keil_gptrstore` | DPTR points to XDATA slot, R3, R2, R1 supply value | Writes in slot order, preserves triple, ACC holds low. DPTR advances two |
+| `__keil_gptrgetoff` | R3, R2, R1 and unsigned byte displacement in DPTR | ACC receives byte. DPTR holds effective address, B holds selector, arithmetic flags change |
+| `__keil_gptrgetbyte` / `__keil_gptrputbyte` | R3, R2, R1 and ACC for a store | ACC holds byte, DPTR holds address and B holds selector |
+| `__keil_gptrgetword` | R3, R2, R1 | ACC receives high and B low. DPTR advances to second byte |
+| `__keil_gptrputword` | R3, R2, R1 and high in ACC, low in B | High then low written. ACC holds low, B holds selector, DPTR points to second byte |
+| `__keil_gptrpost` | DPTR points to XDATA slot, byte delta high in ACC and low in B | Old triple in R3, R2, R1, delta high in R0, new high in ACC, DPTR on high, B unchanged, flags from final addition |
+
+The library byte and word accesses leave the triple intact. A preceding field calculation can change R2 and R1. The post-update is the explicit exception to increasing-address slot writes. Disable `--keil-helpers` when that sequence is unsuitable for the target.
 
 ## Integration limits
 

@@ -51,6 +51,7 @@ static OPTION _mcs51_options[] =
     { 0, OPTION_HUGE_MODEL, NULL, "functions are banked, data in external space"},
     { 0, "--keil-generic-pointers", &options.keil_gptr, "use C51 generic pointers with SDCC scalar order" },
     { 0, "--keil-data", &options.keil_data, "use C51 data layout, generic pointers and matching libraries" },
+    { 0, "--keil-helpers", &options.keil_helpers, "use C51 generic pointers and register slot helpers in __keil functions" },
     { 0, OPTION_STACK_SIZE,  &options.stack_size, "Tells the linker to allocate this space for stack", CLAT_INTEGER },
     { 0, "--parms-in-bank1", &options.parms_in_bank1, "use Bank1 for parameter passing"},
     { 0, "--acall-ajmp",     &options.acall_ajmp, "Use acall/ajmp instead of lcall/ljmp" },
@@ -198,6 +199,11 @@ _mcs51_parseOptions (int *pargc, char **argv, int *i)
 static void
 _mcs51_finaliseOptions (void)
 {
+  if (options.keil_helpers)
+    {
+      options.keil_gptr = 1;
+      addSet (&preArgvSet, Safe_strdup ("-D__SDCC_KEIL_HELPERS=1"));
+    }
   if (options.keil_data)
     {
       options.keil_gptr = 1;
@@ -830,7 +836,7 @@ get_model (void)
     index += 2;
   if (options.useXstack)
     index += 1;
-  if (options.keil_data || options.keil_gptr)
+  if (options.keil_data || options.keil_gptr || options.keil_helpers)
     {
       static char model[40];
       snprintf (model, sizeof (model), options.keil_data ? "keil-%s" : "keil-gp-%s", models[index]);
