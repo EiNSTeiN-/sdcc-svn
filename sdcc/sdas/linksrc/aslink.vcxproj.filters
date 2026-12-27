@@ -50,6 +50,9 @@
     <ClCompile Include="lkc51.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="lkc51ovr.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="lkmain.c">
       <Filter>Source Files</Filter>
     </ClCompile>

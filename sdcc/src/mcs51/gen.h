@@ -88,6 +88,7 @@ asmop;
 extern const char *const c51RegName[C51_NREGS];
 int c51InputReg (int group, int offset);
 void c51SaveInputs (void);
+void c51CallGraph (iCode *, struct dbuf_s *);
 void c51FunctionEntry (symbol *, struct dbuf_s *);
 void c51HomeParameters (symbol *);
 void c51Interfaces (FILE *);

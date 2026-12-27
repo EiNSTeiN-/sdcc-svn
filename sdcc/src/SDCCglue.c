@@ -134,6 +134,61 @@ emitDebugSym (struct dbuf_s *oBuf, symbol * sym)
   dbuf_printf (oBuf, "%s$%ld_%ld$%d", sym->name, sym->level / LEVEL_UNIT, sym->level % LEVEL_UNIT, sym->block);
 }
 
+/* Each function contributes at most one relocatable area per RAM
+   space. Local symbols stay private and public _PARM_n references
+   retain their usual ASxxxx relocations. sdld merges these areas into
+   DSEG, ISEG or XSEG after checking the linked call graph. */
+static set *keilCallbacks;
+
+static bool
+keilFrame (memmap *map, symbol *sym, unsigned size)
+{
+  static unsigned nextFrame;
+  static struct frame
+    {
+      struct frame *next;
+      symbol *owner;
+      memmap *space;
+      unsigned id;
+    } *frames;
+  struct frame *f;
+  char space = map == data ? 'D' : map == idata ? 'I' : map == xdata ? 'X' : 0;
+
+  if (!space || !size || !sym->localof || IS_STATIC (sym->etype) || SPEC_ABSA (sym->etype) ||
+      sym->onStack || options.stackAuto || IFFUNC_ISREENT (sym->localof->type))
+    return FALSE;
+  for (f = frames; f; f = f->next)
+    if (f->owner == sym->localof && f->space == map)
+      break;
+  if (!f)
+    {
+      f = Safe_alloc (sizeof (*f));
+      f->owner = sym->localof;
+      f->space = map;
+      f->id = ++nextFrame;
+      f->next = frames;
+      frames = f;
+      dbuf_printf (&map->oBuf, ";!C51 frame %s C51O%c%u\n", f->owner->rname, space, f->id);
+    }
+  dbuf_printf (&map->oBuf, ";!C51 slot C51O%c%u %s %u\n\t.area C51O%c%u (%s)\n",
+               space, f->id, sym->rname, size, space, f->id, space == 'X' ? "XDATA" : "DATA");
+  return TRUE;
+}
+
+/* Absolute equates have no .ds bytes. An internal bit reserves the
+   containing byte so a local cannot overwrite a neighboring bit. */
+static void
+keilAbsolute (memmap *map, symbol *sym)
+{
+  unsigned addr = SPEC_ADDR (sym->etype);
+  unsigned size = getSize (sym->type) + sym->flexArrayLength;
+
+  if ((map == bit || map == sfrbit) && addr < 128)
+    dbuf_printf (&map->oBuf, ";!C51 reserve I %u 1\n", 0x20 + addr / 8);
+  else if (size && (map == data || map == idata || map == xdata))
+    dbuf_printf (&map->oBuf, ";!C51 reserve %c %u %u\n", map == xdata ? 'X' : 'I', addr, size);
+}
+
 /*-----------------------------------------------------------------*/
 /* emitRegularMap - emit code for maps with no special cases       */
 /*-----------------------------------------------------------------*/
@@ -188,6 +243,9 @@ emitRegularMap (memmap *map, bool addPublics, bool arFlag)
         {
           continue;
         }
+
+      if (options.keil_overlays && SPEC_ABSA (sym->etype) && !IS_FUNC (sym->type))
+        keilAbsolute (map, sym);
 
       /* if global variable & not static or extern
          and addPublics allowed then add it to the public set */
@@ -356,6 +414,7 @@ emitRegularMap (memmap *map, bool addPublics, bool arFlag)
       else
         {
           int size = getSize (sym->type) + sym->flexArrayLength;
+          bool frame = options.keil_overlays && keilFrame (map, sym, size);
           if (size == 0)
             {
               werrorfl (sym->fileDef, sym->lineDef, E_UNKNOWN_SIZE, sym->name);
@@ -376,6 +435,8 @@ emitRegularMap (memmap *map, bool addPublics, bool arFlag)
           else
             dbuf_tprintf (&map->oBuf, "!labeldef\n", sym->rname);
           dbuf_tprintf (&map->oBuf, "\t!ds\n", (unsigned int) size & 0xffff);
+          if (frame)
+            dbuf_tprintf (&map->oBuf, "\t!area\n", map->sname);
         }
 
       sym->ival = NULL;
@@ -1482,6 +1543,8 @@ printIvalFuncPtr (sym_link * type, initList * ilist, struct dbuf_s *oBuf)
     {
       symbol *fn = val->sym;
       name = fn->rname;
+      if (options.keil_overlays && IS_FUNC (fn->type))
+        addSetIfnotP (&keilCallbacks, fn);
       /* A callback initializer may be the only reference, without
          any CALL iCode to mark this external interface as used. */
       if (IS_FUNC (fn->type) && !IS_STATIC (fn->etype) &&
@@ -2415,6 +2478,13 @@ glue (void)
   if (port->genAssemblerPreamble)
     {
       port->genAssemblerPreamble (asmFile);
+    }
+
+  if (options.keil_overlays)
+    {
+      symbol *fn;
+      for (fn = setFirstItem (keilCallbacks); fn; fn = setNextItem (keilCallbacks))
+        fprintf (asmFile, ";!C51 callback %s\n", fn->rname);
     }
 
   /* print the global variables in this module */

@@ -356,8 +356,10 @@ main(int argc, char *argv[])
                         if (is_sdld_target_8051_like())
                                 {
                                         lnkarea2();
-                                        if (TARGET_IS_8051)
+                                        if (TARGET_IS_8051) {
+                                                c51_overlay_finish();
                                                 c51_check_code();
+                                        }
                                 }
                         else
                                 /* end sdld 8051 specific */

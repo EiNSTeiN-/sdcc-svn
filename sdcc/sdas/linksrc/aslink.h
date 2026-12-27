@@ -549,6 +549,8 @@ struct  head
         struct  mode  **m_list; /* Mode list */
         char *  m_id;           /* Module name */
         int     h_sdcc;         /* Module carries an SDCC option record */
+        int     h_c51;          /* Version of C51 interface records */
+        int     h_overlays;     /* Module carries a C51 call graph */
 };
 
 /*
@@ -1210,7 +1212,17 @@ extern  VOID            module(void);
 extern  VOID            newhead(void);
 extern  VOID            newmode(void);
 
+/* lkc51ovr.c */
+extern  int             c51_overlays;
+extern  int             c51_overlay_record(char *kind);
+extern  VOID            c51_overlay_resolve(void);
+extern  VOID            c51_overlay_finish(void);
+extern  VOID            c51_overlay_map(FILE *out);
+
 /* lkc51.c */
+extern  char *          c51_field(void);
+extern  unsigned        c51_number(unsigned limit);
+extern  VOID            c51_bad_record(void);
 extern  VOID            c51_record(char *line);
 extern  VOID            c51_resolve(void);
 extern  VOID            c51_config(char *line);
@@ -1221,6 +1233,7 @@ extern  VOID            c51_check_code(void);
 extern  VOID            c51_check_range(a_uint addr, a_uint size);
 extern  VOID            c51_map(FILE *out);
 extern  VOID            c51_reserve(unsigned long *xram);
+extern  int             c51_xdata_fit(struct area *area, a_uint *addr, const unsigned long *map);
 
 /* lksym.c */
 extern  int             hash(char *p, int cflag);

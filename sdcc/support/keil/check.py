@@ -459,6 +459,7 @@ def check_control(cwd, cc, stock):
 
 
 def main():
+    from overlays import check_overlays, check_overlay_errors, check_ordinary
     from extended import (check_blocks, check_block_errors, check_trailing, check_banks, check_bank_errors,
                           check_moves, check_named, check_named_errors, check_groups)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -479,6 +480,8 @@ def main():
                     if not peep:
                         flags.append("--no-peep")
                     print(model, mode, "peephole" if peep else "no peephole", flush=True)
+                    if mode == MODES[0] and peep:
+                        check_ordinary(cwd, args.cc, args.sim, flags)
                     check_objects(cwd, args.cc, args.sim, flags, mode)
                     check_runtime(cwd, args.cc, args.sim, flags, mode)
                     if model != "huge":
@@ -496,6 +499,8 @@ def main():
                             check_blocks(cwd, args.cc, args.sim, extended)
                             check_trailing(cwd, args.cc, args.sim, extended)
                             check_banks(cwd, args.cc, args.sim, extended)
+                            check_overlays(cwd, args.cc, args.sim, extended)
+        check_overlay_errors(cwd, args.cc, args.sim, args.stock)
         check_bank_errors(cwd, args.cc, args.stock)
         check_named_errors(cwd, args.cc, args.stock)
         check_groups(cwd, args.cc, args.sim)
@@ -504,7 +509,7 @@ def main():
         check_signatures(cwd, args.cc)
         if args.stock:
             check_control(cwd, args.cc, args.stock)
-    print("All object, access-order, register and mixed-link checks passed.")
+    print("All object, access-order, register, overlay and mixed-link checks passed.")
 
 
 if __name__ == "__main__":

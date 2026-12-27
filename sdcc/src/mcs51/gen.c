@@ -4094,6 +4094,8 @@ genFunction (iCode * ic)
   emitcode (";", " function %s", sym->name);
   emitcode (";", "-----------------------------------------");
 
+  if (options.keil_overlays)
+    c51CallGraph (ic, codeOutBuf);
   c51FunctionEntry (sym, codeOutBuf);
   genLine.lineCurr->isLabel = 1;
   _G.currentFunc = sym;

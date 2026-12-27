@@ -20,21 +20,22 @@ struct reservation {
         unsigned start, end;
 };
 static struct reservation *reserved;
+static unsigned xbase;
 
-static void
-bad_record(void)
+void
+c51_bad_record(void)
 {
         fprintf(stderr, "?ASlink-Error-Invalid C51 record in %s\n",
                 hp && hp->m_id ? hp->m_id : "unknown module");
         lkexit(ER_FATAL);
 }
 
-static char *
-field(void)
+char *
+c51_field(void)
 {
         char *v = strtok(NULL, " \t\r\n");
         if (!v)
-                bad_record();
+                c51_bad_record();
         return v;
 }
 
@@ -113,7 +114,7 @@ bind_entry(char *name, unsigned address)
         struct binding *b;
         struct sym *s = lkpsym(name, 0);
         if (!s)
-                bad_record();
+                c51_bad_record();
         define_absolute(name, address);
         for (b = imports; b; b = b->next)
                 if (b->symbol == s)
@@ -235,6 +236,7 @@ void
 c51_map(FILE *out)
 {
         struct binding *b;
+        c51_overlay_map(out);
         if (banks.active)
                 fprintf(out, "\nC51 common gates %04x, bank window %04x-ffff, selector %02x mask %02x\n",
                         banks.gates, banks.window, banks.selector, banks.mask);
@@ -242,13 +244,13 @@ c51_map(FILE *out)
                 fprintf(out, "C51 fixed CODE %04x %s\n", (unsigned)b->symbol->s_addr, b->symbol->s_id);
 }
 
-static unsigned
-number(unsigned limit)
+unsigned
+c51_number(unsigned limit)
 {
-        char *s = field(), *end;
+        char *s = c51_field(), *end;
         unsigned long n = strtoul(s, &end, 10);
         if (*end || *s == '-' || n > limit)
-                bad_record();
+                c51_bad_record();
         return (unsigned)n;
 }
 
@@ -258,6 +260,14 @@ void
 c51_reserve(unsigned long *xram)
 {
         struct reservation *r;
+        struct area *a;
+        /* Rn follows PSW even without explicit __using(n) declarations. */
+        if (c51_overlays)
+                memset(idatamap, 'A', 32);
+        if (c51_overlays || reserved)
+                for (a = areap; a; a = a->a_ap)
+                        if (!strcmp(a->a_id, "XSEG"))
+                                xbase = a->a_addr;
         if (banks.tagged)
                 idatamap[banks.marker] = 'A';
         for (r = reserved; r; r = r->next) {
@@ -270,46 +280,87 @@ c51_reserve(unsigned long *xram)
         }
 }
 
+/* Startup clears XSEG and copies XISEG using a single base and length
+ * each. An equate or parameter block must never split either range.
+ * Search the 16-bit memory bytewise, including unaligned exact fits. */
+int
+c51_xdata_fit(struct area *a, a_uint *addr, const unsigned long *map)
+{
+        struct areax *part;
+        unsigned first = *addr, at, size = 0, limit = 65536u;
+        if ((!c51_overlays && !reserved) ||
+            (strcmp(a->a_id, "XSEG") && strcmp(a->a_id, "XISEG") && strcmp(a->a_id, "PSEG")))
+                return 0;
+        if (xram_size >= 0 && xbase < limit && (unsigned long)xram_size < limit - xbase &&
+            strcmp(a->a_id, "PSEG"))
+                limit = xbase + (unsigned)xram_size;
+        for (part = a->a_axp; part; part = part->a_axp) {
+                if (part->a_size > limit - size)
+                        goto full;
+                size += part->a_size;
+        }
+        if (!size)
+                return 1;
+        for (at = first; at < limit; at++) {
+                if (map[at >> 5] & (1UL << (at & 31)))
+                        first = at + 1;
+                else if (at + 1 - first == size) {
+                        *addr = first;
+                        return 1;
+                }
+        }
+full:
+        fprintf(stderr, "?ASlink-Error-C51 XDATA placement outside configured region for %s\n", a->a_id);
+        lkexit(ER_FATAL);
+        return 1;
+}
+
 void
 c51_record(char *line)
 {
         char *kind = strtok(line, " \t\r\n");
         if (!kind || !hp || !hp->m_id)
-                bad_record();
+                c51_bad_record();
+        /* Each object must identify its own format. A version record
+         * from an earlier member of an archive cannot cover this one. */
         if (!strcmp(kind, "v1")) {
-                c51_active = 1;
+                if (hp->h_c51)
+                        c51_bad_record();
+                hp->h_c51 = c51_active = 1;
+        } else if (!hp->h_c51) {
+                c51_bad_record();
         } else if (!strcmp(kind, "bank")) {
                 banks.active = 1;
-                banks.used[number(255)] = 1;
-                banks.tagged |= number(1);
+                banks.used[c51_number(255)] = 1;
+                banks.tagged |= c51_number(1);
         } else if (!strcmp(kind, "import")) {
-                char *name = field();
-                bind_entry(name, number(65535));
+                char *name = c51_field();
+                bind_entry(name, c51_number(65535));
         } else if (!strcmp(kind, "reserve")) {
                 struct reservation *r = (struct reservation *) new(sizeof(*r));
-                char *space = field();
+                char *space = c51_field();
                 unsigned limit = *space == 'X' ? 65536 : 256;
                 if (space[1] || (*space != 'X' && *space != 'I'))
-                        bad_record();
+                        c51_bad_record();
                 r->space = *space;
-                r->start = number(limit - 1);
-                r->end = r->start + number(limit - r->start);
+                r->start = c51_number(limit - 1);
+                r->end = r->start + c51_number(limit - r->start);
                 r->next = reserved;
                 reserved = r;
         } else if (!strcmp(kind, "abi")) {
                 struct interface *decl = (struct interface *) new(sizeof(*decl));
                 decl->module = hp;
-                decl->symbol = lkpsym(field(), 0);
+                decl->symbol = lkpsym(c51_field(), 0);
                 if (!decl->symbol)
-                        bad_record();
-                decl->layout = strsto(field());
+                        c51_bad_record();
+                decl->layout = strsto(c51_field());
                 decl->next = interfaces;
                 interfaces = decl;
-        } else {
-                bad_record();
+        } else if (!c51_overlay_record(kind)) {
+                c51_bad_record();
         }
         if (strtok(NULL, " \t\r\n"))
-                bad_record();
+                c51_bad_record();
 }
 
 static void
@@ -356,13 +407,25 @@ void
 c51_resolve(void)
 {
         struct sym *marker;
+        struct head *h;
         if (!c51_active)
                 return;
         /* A stock linker leaves this symbol undefined, so it cannot
          * silently accept an interface it has not checked. */
         marker = lkpsym("__sdcc_c51_v1", 1);
+        for (h = headp; h; h = h->h_hp) {
+                int i;
+                for (i = 0; i < h->h_nsym; i++)
+                        if (h->s_list[i] == marker)
+                                break;
+                if (!!h->h_c51 != (i < h->h_nsym)) {
+                        fprintf(stderr, "?ASlink-Error-Missing C51 marker or records in %s\n", h->m_id);
+                        lkexit(ER_FATAL);
+                }
+        }
         marker->s_type |= S_DEF;
         marker->s_addr = 1;
         check_interfaces();
         resolve_banks();
+        c51_overlay_resolve();
 }

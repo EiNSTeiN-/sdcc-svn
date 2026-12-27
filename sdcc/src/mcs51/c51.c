@@ -38,9 +38,11 @@ void
 c51Interfaces (FILE *of)
 {
   symbol *sym;
-  bool marked = FALSE;
+  bool marked = options.keil_overlays;
   set *functions = privateInterfaces ? unionSets (privateInterfaces, publics, THROW_DEST) : publics;
 
+  if (marked)
+    fprintf (of, "\t.globl __sdcc_c51_v1\n;!C51 v1\n;!C51 overlays\n");
   for (sym = setFirstItem (functions); sym; sym = setNextItem (functions))
     {
       sym_link *t = sym->type;
@@ -194,6 +196,44 @@ int
 c51InputReg (int group, int offset)
 {
   return inputReg[keilRegisters[group].reg[offset]];
+}
+
+/* Record the actual post-optimization call graph, including calls that
+   are later shortened into tail jumps. File-local names are scoped by
+   the object header at link time. */
+void
+c51CallGraph (iCode *entry, struct dbuf_s *out)
+{
+  symbol *fn = OP_SYMBOL (IC_LEFT (entry));
+  sym_link *type = fn->type;
+  bool opaque = IFFUNC_ISNAKED (type);
+  iCode *ic;
+
+  for (ic = entry->next; ic && ic->op != ENDFUNCTION; ic = ic->next)
+    {
+      if (ic->op == PCALL || ic->op == INLINEASM ||
+          (ic->op == CALL && !IS_SYMOP (IC_LEFT (ic))))
+        opaque = TRUE;
+      else if (ic->op == CALL)
+        {
+          symbol *callee = OP_SYMBOL (IC_LEFT (ic));
+          dbuf_printf (out, ";!C51 call %s %s\n", fn->rname, callee->rname[0] ? callee->rname : callee->name);
+        }
+      else if (!SKIP_IC3 (ic) && ic->op != IFX && ic->op != RECEIVE && ic->op != ARRAYINIT)
+        {
+          /* Decay to a pointer may be a bare assignment, SEND or
+             RETURN without an explicit address-of operator. */
+          operand *args[] = {IC_LEFT (ic), IC_RIGHT (ic)};
+          int j;
+          for (j = 0; j < 2; j++)
+            if (IS_TRUE_SYMOP (args[j]) && IS_FUNC (operandType (args[j])))
+              dbuf_printf (out, ";!C51 callback %s\n", OP_SYMBOL (args[j])->rname);
+        }
+    }
+  dbuf_printf (out, ";!C51 node %s -%s%s%s%s%s%s\n", fn->rname,
+               IS_STATIC (fn->etype) ? "S" : "", IFFUNC_ISISR (type) ? "I" : "",
+               options.stackAuto || IFFUNC_ISREENT (type) ? "R" : "",
+               fn->addrtaken ? "A" : "", opaque ? "O" : "", FUNC_KEIL_SPACE (type) ? "F" : "");
 }
 
 /* Keep all references, including those in the defining module, on

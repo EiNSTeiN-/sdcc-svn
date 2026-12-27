@@ -974,6 +974,11 @@ a_uint lnksect2 (struct area *tap, int locIndex)
                         ramlimit = ramstart + iram_size;
         }
 
+        /* --iram-size is the physical limit, even if the region
+         * begins above address zero. Do not extend the high end. */
+        if (TARGET_IS_8051 && c51_overlays && iram_size && iram_size < (unsigned)ramlimit)
+                ramlimit = iram_size;
+
         size = 0;
         addr = tap->a_addr;
         taxp = tap->a_axp;
@@ -1187,7 +1192,7 @@ a_uint lnksect2 (struct area *tap, int locIndex)
                 {
                         addr = find_empty_space(addr, tap->a_size, tap->a_id, codemap8051, sizeof (codemap8051));
                 }
-                if ((locIndex == 2) && tap->a_size)
+                if (locIndex == 2 && !(TARGET_IS_8051 && c51_xdata_fit(tap, &addr, xdatamap)) && tap->a_size)
                 {
                         addr = find_empty_space(addr, tap->a_size, tap->a_id, xdatamap, sizeof (xdatamap));
                 }

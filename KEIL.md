@@ -37,9 +37,9 @@ Checked items have executable tests in this branch. Unchecked items remain open.
 
   **Verified** with [separate definitions](sdcc/support/keil/named.c), [callers](sdcc/support/keil/adapters.c), a callback, a bank gate and an independent fixed entry that overwrites all eight active registers. The tests cover ACC and B:A results, both long result groups, the two pointer triples, live values across calls, register reads inside a conditional and the inactive banks.
 
-- [ ] **5. Allocate memory overlays for locals and parameters.** Use the call graph to share DATA, IDATA or XDATA storage between functions whose lifetimes cannot overlap. Reserve fixed objects and account for interrupts, indirect calls, recursion and reentrancy. Keep storage separate wherever safe reuse cannot be established.
+- [x] **5. [Allocate memory overlays for locals and parameters](#memory-overlays).** Use the call graph to share DATA, IDATA or XDATA storage between functions whose lifetimes cannot overlap. Reserve fixed objects and account for interrupts, indirect calls, recursion and reentrancy. Keep storage separate wherever safe reuse cannot be established.
 
-  **Done when** functions can declare ordinary locals and the link map shows two mutually exclusive callees sharing storage. Verify that nested calls and an interrupt preserve live values, that fixed blocks stay in place and that an undersized memory region produces a diagnostic.
+  **Verified** in [overlays.c](sdcc/support/keil/overlays.c) and [neighbors.c](sdcc/support/keil/neighbors.c) with `--keil-overlays`. Two sibling calls share their locals and second parameters. A real timer interrupt fires during a nested call in the simulator. The tests check the result after return, fixed RAM, stack balance, startup writes, recursion, archive extraction, indirect calls and region overflow.
 
 - [ ] **6. Place and link a complete firmware image.** Combine startup code, vectors, bank entries, runtime routines, application code and data in a reproducible link. Check placement, bank capacity, page-local calls and agreement on calling conventions across object files. Report unresolved imports, collisions and overflows.
 
@@ -737,6 +737,75 @@ The ASxxxx symbols below are exact. The installed libraries supply implementatio
 | `__keil_gptrpost` | DPTR points to XDATA slot, byte delta high in ACC and low in B | Old triple in R3, R2, R1, delta high in R0, new high in ACC, DPTR on high, B unchanged, flags from final addition |
 
 The supplied field primitives leave the triple intact. Offset primitives change arithmetic flags. A preceding field calculation can change R2 and R1. The post-update is the explicit exception to increasing-address slot writes. Disable `--keil-helpers` when that sequence is unsuitable for the target.
+
+## Memory overlays
+
+Use `--keil-overlays` when compiling the application and its interrupt handlers. It defines `__SDCC_KEIL_OVERLAYS`, replaces SDCC's local OSEG pass with link-time allocation and works independently of the pointer layout. The compiler collects automatic variables and ordinary memory parameters into one frame per function and memory space. A frame is the storage that must remain live during one invocation. A caller can keep its locals across nested calls. Two functions called in sequence can reuse storage.
+
+```c
+typedef unsigned char byte;
+
+byte left(byte a, byte b)
+{
+    volatile byte local[4];
+    local[0] = a;
+    return local[0] ^ b;
+}
+
+byte right(byte a, byte b)
+{
+    volatile byte local[4];
+    local[0] = b;
+    return local[0] + a;
+}
+
+byte combine(byte n)
+{
+    byte first = left(n, 3);
+    return first + right(n, 7);
+}
+```
+
+[Ordinary locals](sdcc/support/keil/ordinary.c) need no annotations. The examples use `volatile` to force observable loads and stores. Register-only locals need no RAM. The memory model controls the default space. Explicit `__data`, `__idata` and `__xdata` locals can participate in the same link. Static locals, globals, absolute objects, PDATA, bits, stack variables and `__keil_params` blocks keep their own placement.
+
+### Reproducing the map
+
+Build the complete fixture from the repository root in an empty output directory. It also includes a nested call, a timer ISR, private functions with the same name, a static counter, a fixed block with scratch bytes and an initialized global.
+
+```sh
+src="$PWD/sdcc/support/keil"
+mkdir -p overlay-test
+cd overlay-test
+set -- -mmcs51 --model-large --std-sdcc11 --keil-data --opt-code-size --keil-overlays
+"$prefix/bin/sdcc" "$@" -c "$src/overlays.c"
+"$prefix/bin/sdcc" "$@" -c "$src/neighbors.c"
+"$prefix/bin/sdcc" "$@" --xram-loc 0x4100 --idata-loc 0x80 -o app.ihx overlays.rel neighbors.rel
+grep '^C51 ' app.map
+```
+
+The `frame` rows list space, base and length in hex, group number in decimal, module and function, then the allocation decision. The `slot` rows locate individual variables. With the command above the map includes
+
+```text
+C51 frame X 4118 000e 1 overlays:_parent separate
+C51 frame X 4126 000a 2 overlays:_left shared
+C51 frame X 4126 000a 2 neighbors:_right shared
+C51 frame X 4130 0003 9 overlays:_tick interrupt
+C51 frame X 4133 0003 10 neighbors:_nested separate
+C51 DATA frames 22 bytes, allocated 18, saved 4
+C51 IDATA frames 22 bytes, allocated 18, saved 4
+C51 XDATA frames 43 bytes, allocated 33, saved 10
+```
+
+Both references to `_left_PARM_2` and `_right_PARM_2` resolve to `MOV DPTR,#0x4126` (`90 41 26`). Both `local[0]` accesses use `MOV DPTR,#0x412c` (`90 41 2c`) followed by a `MOVX` load or store. The two functions also share four bytes at DATA 2eh and four at IDATA 80h. The total for these frames drops from 87 bytes to 69. Addresses and group numbers depend on the linked units, sizes and order.
+
+### How the linker decides
+
+* The assembler keeps the optimized call graph, function scope, callback references and frame sizes in the object. The linker includes extracted archive members and checks that each frame matches its slots. Within each space the linker considers larger frames first. Every member of a group must have the same known foreground root. No member may call any other member, even transitively.
+* Interrupt handlers and their callees, callback targets and their callees, reentrant subtrees, and functions with ambiguous roots get separate storage. An indirect call, inline assembly or unknown callee prevents sharing for the caller and its ancestors. An interrupt with such a path disables sharing throughout the link. Calls from unmarked objects make the referenced entry a possible callback.
+* A known recursive path through a fixed frame or a known interrupt reentry into it fails the link. Use `__reentrant` or `--stack-auto` for recursive locals and check the stack budget. A fixed parameter block still has a single instance. Supplying a second simultaneous call to that block is unsafe even with stack locals.
+* The linker reserves the four active register banks, the configured bank marker, absolute RAM declarations, internal bytes containing fixed bits and fixed argument blocks. DATA and IDATA share a physical allocation map. XSEG and XISEG each need a contiguous range so startup clearing and initialization skip the reserved holes. If a range does not fit, the link fails.
+
+Include all interrupt paths and fixed allocations in the link. Check external assembly, absolute calls, callbacks constructed from numeric addresses and concurrent entry points separately. They can hide calls or RAM use from the graph. The [simulator checks](sdcc/support/keil/overlays.py) exercise the linked examples and failure cases.
 
 ## Integration limits
 
