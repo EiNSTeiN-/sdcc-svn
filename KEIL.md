@@ -17,6 +17,34 @@ Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com
 | Link a consistent runtime | Compare arithmetic, floats and memory operations against independent expectations | Covered by the runtime fixture in all six builds |
 | Qualify each firmware build | Check its layout, addresses, calling convention, linked size and observations | Per consumer |
 
+### TODOs
+
+These six items are open, in priority order. Keep target-specific details in declarations, runtime libraries and linker configuration so callers can use ordinary C. The examples below describe the intended results. The [register interfaces](#register-interfaces) and [integration limits](#integration-limits) describe current support.
+
+- [ ] **1. Support fixed-address parameter blocks.** Describe a function's register arguments, memory space, block address and field offsets once. Use that description to generate both the caller's stores and the callee's entry code. Diagnose conflicting layouts across translation units.
+
+  **Done when** a separately compiled caller can write `send(&request, payload, length, done)` without staging arguments by hand. In a ten-byte XDATA test block, the caller stores the second generic pointer at offset 3, a high-first length at 6 and a two-byte CODE callback at 8. Verify that the first pointer arrives in R3:R2:R1, the callee saves it at offset 0 and the caller reads the result from carry.
+
+- [ ] **2. Link calls and callbacks across code banks.** Describe the target's flash window, bank selector and common CODE region. Let the linker bind an existing bank-switch routine or emit one for a function. Resolve direct calls and stored function pointers through the appropriate entry.
+
+  **Done when** `request.done = completed;` stores the two-byte common entry address and `request.done(status);` reaches the correct function from another bank. Exercise nested calls and verify argument registers, results, the restored bank and the return address.
+
+- [ ] **3. Copy partially overlapping generic pointer slots safely.** Define a byte-based operation for slots that can overlap. Read the selector and both address bytes before the first write. Reuse the [slot helpers](#copying-and-returning-a-slot) where they preserve that order. Avoid relying on direct assignment between partially overlapping typed objects.
+
+  **Done when** one operation replaces manual pointer packing and copying. Trace all three reads followed by all three writes for identical slots, disjoint slots and slots shifted by one or two bytes in either direction. Check the destination and returned pointer against the original source with optimization enabled and disabled.
+
+- [ ] **4. Extend Keil runtime and register conventions.** Describe additional helper interfaces, including inputs, results, clobbered registers, flags and observable memory accesses. Teach the compiler to select a matching library routine or fixed CODE entry from a typed C expression.
+
+  **Done when** a new helper with a result outside the [standard register assignments](#register-interfaces), such as a byte in ACC, can be called through a C declaration without an assembly wrapper. Test each added interface in all four register banks, including a caller with live values across the call. Check the documented effects and preservation of inactive banks.
+
+- [ ] **5. Allocate memory overlays for locals and parameters.** Use the call graph to share DATA, IDATA or XDATA storage between functions whose lifetimes cannot overlap. Reserve fixed objects and account for interrupts, indirect calls, recursion and reentrancy. Keep storage separate wherever safe reuse cannot be established.
+
+  **Done when** functions can declare ordinary locals and the link map shows two mutually exclusive callees sharing storage. Verify that nested calls and an interrupt preserve live values, that fixed blocks stay in place and that an undersized memory region produces a diagnostic.
+
+- [ ] **6. Place and link a complete firmware image.** Combine startup code, vectors, bank entries, runtime routines, application code and data in a reproducible link. Check placement, bank capacity, page-local calls and agreement on calling conventions across object files. Report unresolved imports, collisions and overflows.
+
+  **Done when** a clean build produces a bootable test image and a map accounting for every required region without patching functions into an existing image. Boot it in a simulator and compare initialization, interrupts, cross-bank callbacks and ordered memory accesses against independent expectations. Repeat the layout and behavior checks for each target firmware.
+
 ## Building and testing
 
 Run these commands from the repository root. Use an installed SDCC 4.2.0 r13081 prefix with `bin` and `share/sdcc`, the matching `s51` simulator, Python 3, GNU Make, GCC/G++, Boost headers, Flex, Bison, M4 and awk. Use a new destination. The build reuses the reference preprocessor, assembler, linker, archive tools, headers and stock libraries. It compiles a separate MCS-51 compiler and both sets of compatibility libraries.
