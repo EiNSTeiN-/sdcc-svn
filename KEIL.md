@@ -289,7 +289,16 @@ dispatch volatile __xdata __at(0x4567) active;
 uint8_t invoke(void) { return active(7, 9); }
 ```
 
-The caller writes 9 to 4001h, loads the CODE address from 4567h and 4568h, and passes 7 in R7. With `--xram-loc 0x4000` the first ordinary XDATA array in the [indirect call test](sdcc/support/keil/extended.py) starts at 400ah. The linker cannot check the signature of an externally supplied target. Its code must honor the declared layout.
+The caller writes 9 to 4001h, loads the CODE address from 4567h and 4568h, and passes 7 in R7. The linker cannot check the signature of an externally supplied target. Its code must honor the declared layout.
+
+The [indirect call test](sdcc/support/keil/extended.py) supplies the callback in the simulator. It checks that the callback and a live array never share a byte. These are the addresses in the large model with and without overlays.
+
+| Storage | Start option | Parameter declaration | First array byte |
+| --- | --- | --- | --- |
+| XDATA | `--xram-loc 0x4000` | `__keil_params(0x4000)` for two byte arguments | 4002h |
+| XDATA | `--xram-loc 0x4000` | `__keil_params(__xdata, 0x4000, 1, 10)` | 400ah |
+| DATA | `--data-loc 0x30` | `__keil_params(__data, 0x30, 1, 10)` | 3ah |
+| IDATA | `--idata-loc 0x80` | `__keil_params(__idata, 0x80, 1, 10)` | 8ah |
 
 ### Named register groups
 
