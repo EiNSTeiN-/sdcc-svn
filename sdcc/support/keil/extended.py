@@ -319,6 +319,10 @@ def check_banks(cwd, cc, sim, flags):
                             ["dump /h iram 0x35 0x35 1", "dump /h sfr 0x90 0x90 1"])
         expect((regs[7], dump(out, 0x35, 1)[0], dump(out, 0x90, 1)[0]),
                (x ^ 0x2c, old, latch), "ACC argument and result across a gate")
+        out, regs = execute(cwd, sim, chips + setup + [f"set mem sfr 0xe0 {x}"],
+                            addr["acc_gate"], addr["stop"], bank, initial, ["dump /h sfr 224 224 1"])
+        expect((regs[0], dump(out, 224, 1)[0]), (initial[bank*8], x ^ 0x2c),
+               "gate scratch respects preserved R0 before the function body")
 
 
 def check_combined(cwd, cc, sim, flags):
@@ -688,12 +692,75 @@ void main(void) {{ result = rotate(0x1234); }}
             raise AssertionError(msg)
 
 
+def check_queue(cwd, cc, sim):
+    """Enter both queue conventions without a matching compiler-generated caller."""
+    # Return 0x5100 + R7 in DPTR and destroy all eight active registers.
+    view = bytes.fromhex("8f 82 75 83 51") + bytes(
+        b for i in range(8) for b in (0x78+i, 0xc0+i)) + bytes.fromhex("74 d9 22")
+    flags = ["-mmcs51", "--model-large", "--keil-data", "--data-loc", "0x30",
+             "--opt-code-size", "--Werror"]
+    for extra in ([], ["--stack-auto", "--fomit-frame-pointer"], ["--stack-auto", "--no-peep"]):
+        addr = compile_objects(cwd, cc, [*flags, *extra], ("queue",))
+        data = image(cwd)
+        if "--no-peep" not in extra:
+            for name, target in (("seven", "reserve"), ("submit_seven", "submit")):
+                want = bytes.fromhex("7c 00 7d 07 02") + addr[target].to_bytes(2, "big")
+                expect(bytes(data[addr[name]+i] for i in range(len(want))), want, name + " tail jump")
+        for bank in range(4):
+            def enter(name, args, busy=0, fixed=0):
+                initial, setup = registers(bank, addr["stop"], args)
+                if bank:
+                    initial[7] = fixed
+                    setup.append(f"set mem iram 7 {fixed}")
+                setup += ["set mem rom 0x2350 " + " ".join(map(str, view)),
+                          "set mem xram 0x4205 0x32", "set mem xram 0x4210 0xde",
+                          f"set mem xram 0x5132 {busy} 0x89", "set mem sfr 0xe0 0x32"]
+                out, regs = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial,
+                                    ["dump /h xram 0x4200 0x4205 6", "dump /h xram 0x4210 0x4210 1",
+                                     "dump /h xram 0x5132 0x5133 2", "dump /h sfr 224 224 1"])
+                return out, regs, initial[bank*8:bank*8+8]
+
+            args = {1: 0x32, 2: 0x46, 3: 1, 4: 0x9a, 5: 0x13}
+            for name, high, low in (("reserve", 0x9a, 0x13), ("seven", 0, 7)):
+                for busy in (0, 1):
+                    out, regs, _ = enter(name, args, busy)
+                    expect(dump(out, 0x4200, 6), bytes([1, 0x46, 0x32, high, low, 0x32]), "queue input")
+                    expect(dump(out, 0x5132, 2), bytes([busy, 0x89 if busy else low]), "held length")
+                    expect((regs[4], regs[7]), (high, 0x32 if busy else low-1), "saved R4 and active R7")
+            for name, tag, result in (("submit", 1, 0x9a12), ("submit_seven", 1, 6),
+                                      ("conditional", 0, 0x93af), ("conditional", 1, 0x5a71)):
+                out, regs, _ = enter(name, {**args, 3: tag})
+                expect(regs[4]*256 + regs[7], result, "split R4:R7 result")
+                expect(dump(out, 0x4210, 1)[0], tag if tag else 0xde, "R3 tag")
+                expect(dump(out, 0x5132, 2), bytes([0x46 if tag else 0, 0x89]), "R2:R1 address")
+            for fixed in (0, 1, 7, 255):
+                out, regs, _ = enter("step", {7: 0x13}, fixed=fixed)
+                expect(dump(out, 0x4210, 1)[0], 0x13 if fixed or not bank else 0xde, "fixed DATA07")
+                expect(regs[7], 0x12, "active count")
+            out, regs, initial = enter("read_saved", {}, busy=0x59)
+            expect(dump(out, 224, 1)[0], 0x59, "ACC input and result")
+            expect([regs[i] for i in (0, 4, 7)], [initial[i] for i in (0, 4, 7)], "preserved registers")
+
+    # Keep the preservation contract in the object interface even when
+    # the callee and caller otherwise agree about every register.
+    (cwd / "client.c").write_text("""
+extern unsigned char reserve(volatile unsigned char *, unsigned int)
+    __keil __keil_regs(R7, R321, R45);
+unsigned char send(void) __keil { return reserve(0, 7); }
+""")
+    run(cwd, cc, *flags, "--stack-auto", "-c", "client.c")
+    msg = run(cwd, cc, *flags, "--stack-auto", "-o", "app.ihx", "queue.rel", "client.rel", reject=True)
+    if "Conflicting C51 interface for _reserve" not in msg:
+        raise AssertionError(msg)
+
+
 def check_groups(cwd, cc, sim):
     """Enter a compiled C definition directly with each supported register group."""
     single = {f"R{i}": [i] for i in range(8)}
     single.update({"ACC": ["a"], "B": ["b"], "DPL": ["l"], "DPH": ["h"]})
     double = {"AB": ["a", "b"], "BA": ["b", "a"], "DPTR": ["h", "l"], "BR7": ["b", 7],
-              "R01": [0, 1], "R23": [2, 3], "R45": [4, 5], "R67": [6, 7]}
+              "R01": [0, 1], "R21": [2, 1], "R23": [2, 3], "R45": [4, 5],
+              "R47": [4, 7], "R67": [6, 7]}
     groups = {**single, **double, "R0123": [0, 1, 2, 3], "R4567": [4, 5, 6, 7]}
     lines = ["""#include <stdint.h>
 static volatile __data __at(0x05) uint8_t saved_second;

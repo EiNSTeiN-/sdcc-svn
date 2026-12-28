@@ -311,6 +311,16 @@ _mcs51_getRegName (const struct reg_info *reg)
   return "err";
 }
 
+/* __preserves_regs describes the caller's active Rn, not a DATA byte.
+   Keep the architectural numbers here, as in the named C51 layouts. */
+static int
+_mcs51_getRegByName (const char *name)
+{
+  if ((name[0] == 'R' || name[0] == 'r') && name[1] >= '0' && name[1] <= '7' && !name[2])
+    return name[1] - '0';
+  return -1;
+}
+
 static void
 _mcs51_genAssemblerPreamble (FILE * of)
 {
@@ -1020,7 +1030,7 @@ PORT mcs51_port =
   _mcs51_setDefaultOptions,
   mcs51_assignRegisters,
   _mcs51_getRegName,
-  0,
+  _mcs51_getRegByName,
   _mcs51_rtrackUpdate,
   _mcs51_keywords,
   _mcs51_genAssemblerPreamble,

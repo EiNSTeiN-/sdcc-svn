@@ -118,6 +118,7 @@ static struct
   set *sendSet;
   symbol *currentFunc;
   bool directDptrReturn;
+  bool forwardedKeilResult;
 }
 _G;
 
@@ -3617,6 +3618,35 @@ c51ReturnedValue (iCode *call)
   return ret;
 }
 
+/* A wrapper with the same named result at both ends can leave it in
+   place. Converting via the ordinary result registers would defeat a
+   tail jump (e.g. R4:R7 -> R6:R7 -> R4:R7). Other returns share the
+   epilogue, so they must still use the common representation. */
+static bool
+c51CanForwardResult (iCode *call, sym_link *callee)
+{
+  sym_link *caller = currFunc->type;
+  iCode *ic;
+
+  if (FUNC_KEIL_RESULT (caller) != FUNC_KEIL_RESULT (callee) ||
+      currFunc->stack || currFunc->xstack || IFFUNC_ISISR (caller) ||
+      IFFUNC_ISCRITICAL (caller) || IFFUNC_CALLEESAVES (caller))
+    return FALSE;
+  /* saveRegisters excludes the result itself from the live mask. */
+  if (bitVectnBitsOn (call->rMask))
+    {
+      bitVect *result = mcs51_rUmaskForOp (IC_RESULT (call));
+      bool onlyResult = bitVectEqual (call->rMask, result);
+      freeBitVect (result);
+      if (!onlyResult)
+        return FALSE;
+    }
+  for (ic = call->prev; ic && ic->op != FUNCTION; ic = ic->prev)
+    if (ic->op == RETURN)
+      return FALSE;
+  return TRUE;
+}
+
 /*-----------------------------------------------------------------*/
 /* genCall - generates a call statement                            */
 /*-----------------------------------------------------------------*/
@@ -3730,7 +3760,11 @@ genCall (iCode * ic)
       c51ResultReg (dtype->next) == c51ResultReg (currFunc->type->next))
     {
       if (FUNC_KEIL_RESULT (dtype))
-        c51TransferResult (dtype, FALSE);
+        {
+          _G.forwardedKeilResult = c51CanForwardResult (ic, dtype);
+          if (!_G.forwardedKeilResult)
+            c51TransferResult (dtype, FALSE);
+        }
       ic->next->generated = forward->generated = 1;
       assignResultGenerated = TRUE;
     }
@@ -4200,6 +4234,16 @@ genFunction (iCode * ic)
   genLine.lineCurr->isLabel = 1;
   _G.currentFunc = sym;
   _G.directDptrReturn = FUNC_KEIL_RESULT (ftype) && c51DirectDptrReturn (ic, ftype);
+  _G.forwardedKeilResult = FALSE;
+
+  wassertl (_G.stack.pushed == 0, "stack over/underflow");
+  wassertl (_G.stack.xpushed == 0, "xstack over/underflow");
+  /* Save before capturing SFR inputs into free active registers. Use
+     the same bank-relative lowering as a spill across a call. */
+  if (FUNC_KEIL_RESULT (ftype))
+    for (int i = 0; i < 8; i++)
+      if (ftype->funcAttrs.preserved_regs[i])
+        pushReg (R0_IDX - i, FALSE);
 
   if (FUNC_KEIL_HOMED (ftype))
     c51HomeParameters (sym);
@@ -4234,8 +4278,6 @@ genFunction (iCode * ic)
   _G.stack.param_offset = 0;
   _G.stack.offset = sym->stack;
   _G.stack.xoffset = sym->xstack;
-  wassertl (_G.stack.pushed == 0, "stack over/underflow");
-  wassertl (_G.stack.xpushed == 0, "xstack over/underflow");
 
   /* if this is an interrupt service routine then
      save acc, b, dpl, dph  */
@@ -4922,8 +4964,12 @@ genEndFunction (iCode * ic)
         }
       else
         {
-          if (FUNC_KEIL_RESULT (ftype) && !_G.directDptrReturn)
+          if (FUNC_KEIL_RESULT (ftype) && !_G.directDptrReturn && !_G.forwardedKeilResult)
             c51TransferResult (ftype, TRUE);
+          if (FUNC_KEIL_RESULT (ftype))
+            for (int i = 7; i >= 0; i--)
+              if (ftype->funcAttrs.preserved_regs[i])
+                popReg (R0_IDX - i, FALSE);
           if (FUNC_CARRY_ZERO (ftype))
             {
               /* Subtract one without changing the returned registers.

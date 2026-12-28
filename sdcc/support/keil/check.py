@@ -418,6 +418,13 @@ def check_signatures(cwd, cc):
         "void f(void) __keil __keil_regs(VOID, ACC);",
         "int f(char) __keil __keil_regs(BA);",
         "void f(char, char *) __keil __keil_regs(VOID, R1, R321);",
+        "void f(int, char) __keil __keil_regs(VOID, R21, R2);",
+        "void f(int, int) __keil __keil_regs(VOID, R47, R45);",
+        "int f(void) __keil __keil_regs(R47) __preserves_regs(r4);",
+        "int f(void) __keil __keil_regs(R47) __preserves_regs(R7);",
+        "char f(void) __keil __preserves_regs(r4);",
+        "char f(char a) __keil __keil_regs(ACC, ACC) __keil_bank(1) "
+        "__preserves_regs(r0,r1,r2,r3,r4,r5,r6,r7) { return a; }",
         "void f(int, int, int) __keil __keil_regs(VOID, BR7, R45, R67);",
         "int f(void) __keil __keil_regs(R8);",
         "void *f(void) __keil __keil_regs(DPTR);",
@@ -462,7 +469,7 @@ def main():
     from overlays import check_overlays, check_overlay_errors, check_ordinary
     from extended import (check_blocks, check_block_errors, check_indirect_blocks, check_trailing,
                           check_banks, check_bank_errors, check_moves, check_named, check_named_errors,
-                          check_groups, check_combined, check_slot_byte)
+                          check_groups, check_combined, check_slot_byte, check_queue)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
     parser.add_argument("--sim", default="s51")
@@ -509,6 +516,7 @@ def main():
         check_bank_errors(cwd, args.cc, args.stock)
         check_named_errors(cwd, args.cc, args.stock)
         check_groups(cwd, args.cc, args.sim)
+        check_queue(cwd, args.cc, args.sim)
         check_block_errors(cwd, args.cc, args.stock)
         check_indirect_blocks(cwd, args.cc, args.sim)
         check_mixed(cwd, args.cc)

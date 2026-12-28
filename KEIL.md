@@ -35,7 +35,7 @@ Checked items have executable tests in this branch. Unchecked items remain open.
 
 - [x] **4. [Extend Keil runtime and register conventions](#named-register-groups).** Describe additional helper interfaces, including inputs, results, clobbered registers, flags and observable memory accesses. Teach the compiler to select a matching library routine or fixed CODE entry from a typed C expression.
 
-  **Verified** with [separate definitions](sdcc/support/keil/named.c), [callers](sdcc/support/keil/adapters.c), a callback, a bank gate and an independent fixed entry that overwrites all eight active registers. The tests cover ACC and B:A results, both long result groups, the two pointer triples, live values across calls, register reads inside a conditional and the inactive banks.
+  **Verified** with [separate definitions](sdcc/support/keil/named.c), [callers](sdcc/support/keil/adapters.c), [queue entries](sdcc/support/keil/queue.c), a callback, a bank gate and an independent fixed entry that overwrites all eight active registers. The tests cover ACC and B:A results, both long result groups, the two pointer triples, split word registers, live values across calls, preservation of selected registers and the inactive banks.
 
 - [x] **5. [Allocate memory overlays for locals and parameters](#memory-overlays).** Use the call graph to share DATA, IDATA or XDATA storage between functions whose lifetimes cannot overlap. Reserve fixed objects and account for interrupts, indirect calls, recursion and reentrancy. Keep storage separate wherever safe reuse cannot be established.
 
@@ -345,7 +345,7 @@ The MCS-51 port represents both `unsigned short` and `unsigned int` as 16-bit wo
 | --- | --- |
 | Result only | `VOID` for `void` and `CY` for `__bit` |
 | One | `R0` through `R7`, `ACC` (also `A`), `B`, `DPL`, `DPH` |
-| Two | `AB`, `BA`, `BR7`, `DPTR` (DPH:DPL), `R01`, `R23`, `R45`, `R67` |
+| Two | `AB`, `BA`, `BR7`, `DPTR` (DPH:DPL), `R01`, `R21`, `R23`, `R45`, `R47`, `R67` |
 | Three | `R321` or `R540` for a generic pointer, selector first |
 | Four | `R0123` or `R4567` |
 
@@ -382,6 +382,68 @@ __bit matches_saved(register volatile uint8_t first, register volatile uint8_t s
 ```
 
 The first test reads DATA 06h with `MOV A,_ready`. When it is nonzero, `MOV A,R7` reads the active register and `CJNE A,_saved_first,...` compares it with DATA 07h. If equal, the next comparison uses R5 and DATA 05h. In bank two the active bytes are 17h and 15h. In bank zero the two pairs alias. The [register tests](sdcc/support/keil/extended.py) check the gate, both mismatches, a match and the inactive banks. A routine that temporarily overwrites an active register must account for the alias before reading its fixed cell.
+
+### Preserving active registers across queue calls
+
+The [queue example](sdcc/support/keil/queue.c) has two ways to handle a high length byte in active R4. For a byte result, the callee can preserve R4 explicitly. For a word result, the C expression supplies both bytes. The caller can then use the high byte as an ordinary part of the result.
+
+```c
+#include <stdint.h>
+typedef volatile uint8_t *byte_ptr;
+
+uint8_t reserve(byte_ptr source, uint16_t length)
+    __keil __keil_regs(R7, R321, R45) __preserves_regs(r4);
+
+uint8_t seven(byte_ptr source) __keil __keil_regs(R7, R321)
+{
+    return reserve(source, 7);
+}
+
+uint16_t submit(uint8_t tag, uint16_t address, uint16_t length)
+    __keil __keil_regs(R47, R3, R21, R45);
+
+uint16_t submit_seven(uint8_t tag, uint16_t address)
+    __keil __keil_regs(R47, R3, R21)
+{
+    return submit(tag, address, 7);
+}
+```
+
+With `--keil-data` a caller can write `reserve(&buffer[0], size)`. For an XDATA buffer at 46feh and size 9a13h this passes `01 46 fe` in R3, R2, R1 and `9a 13` in R4, R5. An existing signature with separate tag and address takes the same bytes through `R3, R21`. Either representation can use either result convention. A word returned as `(length & 0xff00u) | remaining` with `remaining == 0x12` gives R4 = 9ah and R7 = 12h. A byte callee with `__preserves_regs(r4)` restores the entry value of R4 even if another function changed it. Put that attribute on the general entry. The short entry intentionally sets R4 to zero.
+
+Compile the fixture with the matching compiler, assembler and linker. The simulator in `check.py` supplies the external lookup at 2350h.
+
+```sh
+"$prefix/bin/sdcc" -mmcs51 --model-large --keil-data --stack-auto \
+    --fomit-frame-pointer --data-loc 0x30 --opt-code-size \
+    -o queue.ihx sdcc/support/keil/queue.c
+```
+
+Both short entries leave R3 through R1 in place. A wrapper with one immediate return and the same named result can forward it without moving the high byte through R6. For `submit_seven` the optimized bytes are `7c 00 7d 07 02` followed by the two-byte address of `submit`.
+
+```asm
+    mov  r4,#0x00
+    mov  r5,#0x07
+    ljmp _submit
+```
+
+Mark every compiled function that must follow the caller's PSW, including the record lookup. In `reserve` the ordinary local `probe` survives the first call to `view`. The compiler can spill active R7 through ACC and the internal stack. The exchanges preserve ACC and carry. The second call saves the sampled length in the same way.
+
+```asm
+    xch  a,r7
+    push acc
+    xch  a,r7
+    lcall _view
+    mov  r5,dpl
+    mov  r6,dph
+    xch  a,r7
+    pop  acc
+    xch  a,r7
+```
+
+Use `__preserves_regs` with an explicit `__keil __keil_regs(...)` signature. List active R0 through R7 in either case. A saved register can carry an input. Overlap with a result is an error. Each saved register costs one internal stack byte in addition to live spills and return addresses. The compiler saves the registers before moving SFR inputs and restores them in reverse order after publishing the result. A bank gate with an ACC input also needs a free, unpreserved register. The linker checks that caller and callee declarations agree. Imported CODE must honor its own declaration. The caller still saves live temporaries conservatively.
+
+Keep literal DATA accesses explicit. In `step`, `fixed_count` is volatile DATA 07h and the separate count follows active R7. In a nonzero bank the fixed byte can stay nonzero as R7 decreases. Only bank zero aliases the two. The same rule applies to a literal save of DATA 03h, 02h and 01h while reloading an active generic pointer. Preserve any bank-dependent choice of destination in the C logic or call the original helper with its declared ABI. A register annotation alone cannot infer that choice.
 
 ### Saving a pointer before testing a flag
 

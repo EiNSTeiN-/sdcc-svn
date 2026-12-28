@@ -49,6 +49,9 @@ c51Layout (FILE *of, sym_link *type)
   unsigned i;
   for (i = 0; i < 4 && FUNC_KEIL_LAYOUT (type)[i]; i++)
     fprintf (of, ".%s", keilRegisters[FUNC_KEIL_LAYOUT (type)[i]].name);
+  for (i = 0; i < 8; i++)
+    if (type->funcAttrs.preserved_regs[i])
+      fprintf (of, ".P%u", i);
 }
 
 /* Keep the extended interface in the object itself. In particular, two
@@ -205,11 +208,16 @@ c51PlanInputs (sym_link *t)
   for (i = C51_ACC; i < C51_NREGS; i++)
     if (used & (1u << i))
       {
-        for (j = 0; j < 8 && (used & (1u << j)); j++)
+        /* A gate saves ACC before the function prologue has a chance
+           to preserve Rn. Other SFR inputs move inside the prologue. */
+        for (j = 0; j < 8 && ((used & (1u << j)) ||
+             (FUNC_KEIL_GATE (t) && i == C51_ACC && t->funcAttrs.preserved_regs[j])); j++)
           ;
         if (j == 8)
           {
-            werror (E_C51_INTERFACE, "too many __keil_regs input bytes");
+            werror (E_C51_INTERFACE, FUNC_KEIL_GATE (t) && i == C51_ACC ?
+                    "no free active register to save ACC across the bank gate" :
+                    "too many __keil_regs input bytes");
             return;
           }
         inputReg[i] = j;

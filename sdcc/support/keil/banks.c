@@ -8,7 +8,7 @@ uint8_t leaf(uint8_t x) __keil __keil_bank(2, 0x83)
     return x + 13;
 }
 
-uint8_t acc_gate(uint8_t x) __keil __keil_regs(ACC, ACC) __keil_bank(2, 0x83)
+uint8_t acc_gate(uint8_t x) __keil __keil_regs(ACC, ACC) __preserves_regs(r0) __keil_bank(2, 0x83)
 {
     return x ^ 0x2c;
 }

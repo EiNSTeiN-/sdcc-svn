@@ -37,6 +37,7 @@ const struct keil_registers keilRegisters[] = {
   {"R01", 2, {1, 0}}, {"R23", 2, {3, 2}}, {"R45", 2, {5, 4}}, {"R67", 2, {7, 6}},
   {"R321", 3, {1, 2, 3}}, {"R540", 3, {0, 4, 5}},
   {"R0123", 4, {3, 2, 1, 0}}, {"R4567", 4, {7, 6, 5, 4}},
+  {"R21", 2, {1, 2}}, {"R47", 2, {7, 4}},
   {NULL, 0}
 };
 
@@ -2646,6 +2647,8 @@ sameKeilInterface (const sym_link *a, const sym_link *b)
 {
   return FUNC_ISKEIL (a) == FUNC_ISKEIL (b) && FUNC_CARRY_ZERO (a) == FUNC_CARRY_ZERO (b) &&
     !memcmp (FUNC_KEIL_LAYOUT (a), FUNC_KEIL_LAYOUT (b), sizeof (FUNC_KEIL_LAYOUT (a))) &&
+    (!FUNC_ISKEIL (a) || !memcmp (a->funcAttrs.preserved_regs, b->funcAttrs.preserved_regs,
+                                  sizeof (a->funcAttrs.preserved_regs))) &&
     FUNC_KEIL_SPACE (a) == FUNC_KEIL_SPACE (b) && FUNC_KEIL_BASE (a) == FUNC_KEIL_BASE (b) &&
     FUNC_KEIL_REGS (a) == FUNC_KEIL_REGS (b) && FUNC_KEIL_REVERSE (a) == FUNC_KEIL_REVERSE (b) &&
     FUNC_KEIL_NOHOME (a) == FUNC_KEIL_NOHOME (b) && FUNC_KEIL_SPAN (a) == FUNC_KEIL_SPAN (b);
@@ -3547,6 +3550,20 @@ processFuncArgs (symbol *func, sym_link *funcType)
       (!FUNC_ISKEIL (funcType) || !options.keil_data || FUNC_ISNAKED (funcType) ||
        FUNC_ISINLINE (funcType) || (FUNC_ISREENT (funcType) && !options.stackAuto)))
     werror (E_C51_INTERFACE, "__keil_params requires --keil-data and a nonrecursive __keil function");
+  if (TARGET_IS_MCS51 && !FUNC_KEIL_RESULT (funcType))
+    for (unsigned i = 0; i < 8; i++)
+      if (funcType->funcAttrs.preserved_regs[i])
+        {
+          if (FUNC_ISKEIL (funcType))
+            werror (E_C51_INTERFACE, "__preserves_regs requires a named __keil_regs interface");
+          else
+            {
+              /* Retain the ordinary MCS-51 warning and calling convention. */
+              char name[] = {'r', '0' + i, 0};
+              werror (W_UNKNOWN_REG, name);
+              funcType->funcAttrs.preserved_regs[i] = FALSE;
+            }
+        }
   if (FUNC_KEIL_RESULT (funcType))
     {
       sym_link *result = funcType->next;
@@ -3569,6 +3586,12 @@ processFuncArgs (symbol *func, sym_link *funcType)
         }
       if (nargs > 3 || nbytes > 8 || (nargs < 3 && FUNC_KEIL_LAYOUT (funcType)[nargs+1]))
         werror (E_C51_INTERFACE, "__keil_regs requires one group per argument, up to eight bytes");
+      for (unsigned i = 0; i < keilRegisters[group].width; i++)
+        {
+          unsigned reg = keilRegisters[group].reg[i];
+          if (reg < 8 && funcType->funcAttrs.preserved_regs[reg])
+            werror (E_C51_INTERFACE, "__preserves_regs overlaps the __keil_regs result");
+        }
     }
   /* addDecl can visit the function before its return specifier is merged. */
   if (FUNC_CARRY_ZERO (funcType) && funcType->next && (!IS_SPEC (funcType->next) || SPEC_NOUN (funcType->next)) &&
