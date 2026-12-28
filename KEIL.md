@@ -13,7 +13,7 @@ Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com
 | Bind register arguments, results and individual calls | Enter compiled functions directly from the simulator and check cross-unit calls in all four register banks | Implemented for the register subset below |
 | Carry a zero indicator alongside a register value | Observe the active pair, carry, flags and byte order | Implemented with `__keil __carry_zero` |
 | Generate calls to C51 pointer primitives | Check slot transfers, live pointers and ordered post-add | Implemented with `--keil-helpers` |
-| Keep short register-only functions compact | Check an accumulator read, a mask and merge, [callback arguments](#passing-callbacks-by-name), tail calls and [forwarding before further work](#forwarding-arguments-before-further-work) | Implemented for the expressions below |
+| Keep short register-only functions compact | Check an accumulator read, a mask and merge, [callback arguments](#passing-callbacks-by-name), tail calls, [forwarding before further work](#forwarding-arguments-before-further-work) and [a byte alongside a tagged pointer](#forwarding-acc-with-a-tagged-pointer) | Implemented for the expressions below |
 | Link a consistent runtime | Compare arithmetic, floats and memory operations against independent expectations | Covered by the runtime fixture in all six builds |
 | Place whole functions independently | Relink public and local calls, callbacks and bank bodies at different addresses | Implemented with [`--function-sections`](#independent-function-areas) and ASlink bases |
 | Qualify each firmware build | Check its layout, addresses, calling convention, linked size and observations | Per consumer |
@@ -1027,7 +1027,46 @@ With `--model-large --stack-auto --fomit-frame-pointer --opt-code-size --keil-da
     ret                ; 22
 ```
 
-The optimizer skips both sets of byte swaps, saving 18 bytes for these three words. This also works with matching named register groups. The direct call must take the complete unchanged register list at entry, return `void`, and have no live registers across it. Each argument must be used only for this call. If the caller uses `a` again, the compiler keeps the required copy. Reordered arguments, extra constants, stack parameters and `--no-peep` use the usual argument handling for continuing calls. The [test](sdcc/support/keil/forward.c) runs in each PSW bank with a callee that overwrites all eight active registers.
+The optimizer skips both sets of byte swaps, saving 18 bytes for these three words. This also works with matching named register groups. The first direct call must take each incoming value in its original registers, return `void`, and have no live registers across it. Each argument must be used only for this call. If the caller uses `a` again, the compiler keeps the required copy. Register permutations, stack parameters and `--no-peep` use the usual argument handling for continuing calls. The [test](sdcc/support/keil/forward.c) runs in each PSW bank with a callee that overwrites all eight active registers.
+
+### Forwarding ACC with a tagged pointer
+
+The [byte writer](sdcc/support/keil/pass.c) receives a generic pointer in R3:R2:R1 and a byte in ACC. The existing store routine takes both in the same registers. Declare the XDATA slot once and return its address by name. The caller gets the slot address in DPTR even if the store changed the pointer held there.
+
+```c
+#include <stdint.h>
+typedef volatile uint8_t *byte_ptr;
+typedef byte_ptr volatile __xdata *slot_ptr;
+__xdata __at(0x0a67) byte_ptr volatile output;
+
+extern void put_byte(byte_ptr p, uint8_t value)
+    __keil __keil_regs(VOID, R321, ACC) __keil_entry(0x203a);
+
+slot_ptr writer(byte_ptr p, uint8_t value) __keil __keil_regs(DPTR, R321, ACC)
+{
+    put_byte(p, value);
+    return &output;
+}
+
+slot_ptr zero(byte_ptr p) __keil __keil_regs(DPTR, R321)
+{
+    put_byte(p, 0);
+    return &output;
+}
+```
+
+With `-mmcs51 --model-large --stack-auto --std-sdcc11 --keil-data --opt-code-size --fomit-frame-pointer --function-sections`, the two functions take seven and eight bytes independently. To [share the suffix](#shared-suffix-entries), pass `-Wl-bC51F_zero=0x57b4:0x57bc -Wl-c51-suffix=C51F_writer:C51F_zero` at link time. The existing routine at 203ah must be present in common CODE. Only the eight bytes below occupy the selected interval.
+
+```asm
+_zero:                         ; 57b4
+    clr   a                    ; e4
+_writer:                       ; 57b5
+    lcall _put_byte            ; 12 20 3a
+    mov   dptr,#_output        ; 90 0a 67
+    ret                        ; 22
+```
+
+The compiler checks the original register assignments before it saves ACC, B or DPTR. It can leave these inputs in place for the direct call above when there is no stack frame or critical prologue. A separate byte literal in ACC is allowed. Zero uses `CLR A` and a nonzero byte uses `MOV A,#n`. The store may overwrite all argument registers. A live argument, a changed register assignment or a frame that needs ACC still gets the normal input handling. Explicit `__preserves_regs` saves and restores remain in effect. When testing all register banks with a frame pointer, keep `_bp` outside the banks, for example with `--data-loc 0x30`.
 
 ## C51 register helpers for typed pointers
 

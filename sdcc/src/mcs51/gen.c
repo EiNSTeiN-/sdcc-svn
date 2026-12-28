@@ -3170,15 +3170,15 @@ c51MoveRegs (int *reg)
     }
 }
 
-/* SEND and RECEIVE share the same group ID. SFR inputs have already
-   been captured by c51SaveInputs when a RECEIVE is processed. */
+/* SEND and the entry check use the declared ABI locations. A normal
+   RECEIVE uses the active registers filled by c51SaveInputs. */
 static int
-c51ArgByte (int argreg, int offset, bool receive)
+c51ArgByte (int argreg, int offset, bool savedInput)
 {
   int group = argreg - C51_NAMED_BASE;
   if (group < 0)
     return C51_REG (argreg - C51_ARG_BASE, offset);
-  return receive ? c51InputReg (group, offset) : keilRegisters[group].reg[offset];
+  return savedInput ? c51InputReg (group, offset) : keilRegisters[group].reg[offset];
 }
 
 /* Copy every SFR destination before permuting its register sources.
@@ -3665,6 +3665,7 @@ c51CanForwardResult (iCode *call, sym_link *callee)
 }
 
 static bool c51ForwardToCall (iCode *, sym_link *);
+static bool c51ForwardArgs (iCode *, bool);
 
 /*-----------------------------------------------------------------*/
 /* genCall - generates a call statement                            */
@@ -4391,7 +4392,12 @@ genFunction (iCode * ic)
 
   if (FUNC_KEIL_HOMED (ftype))
     c51HomeParameters (sym);
-  if (FUNC_KEIL_RESULT (ftype) && !_G.directDptrStore)
+  /* Check the incoming register identities before saving SFRs. A stack
+     adjustment can use A, so only bypass the saves for a frameless
+     entry whose first call consumes the inputs in place. */
+  if (FUNC_KEIL_RESULT (ftype) && !_G.directDptrStore &&
+      (options.nopeep || !ric || sym->stack || sym->xstack || FUNC_HASSTACKPARM (ftype) ||
+       FUNC_KEIL_HOMED (ftype) || IFFUNC_ISCRITICAL (ftype) || !c51ForwardArgs (ric, TRUE)))
     c51SaveInputs ();
 
   if (IFFUNC_ISNAKED (ftype))
@@ -13073,7 +13079,7 @@ c51PointerCast (iCode *ic)
 }
 
 /* If execution continues after the call, bypass allocation only for
-   an unchanged argument list at function entry. Each incoming value
+   unchanged inputs at function entry. Each incoming value
    must die in its SEND. A later use would need the allocator's copy,
    even if the callee preserves the incoming register. */
 static bool
@@ -13081,7 +13087,7 @@ c51PassThrough (iCode *first, iCode *send, iCode *call, const int *reg)
 {
   iCode *ic;
   int i, inputs = 0;
-  if (!first->prev || first->prev->op != FUNCTION ||
+  if (!first->prev || first->prev->op != FUNCTION || !IS_FUNC (operandType (IC_LEFT (call))) ||
       !IS_VOID (operandType (IC_LEFT (call))->next) || bitVectnBitsOn (call->rMask))
     return FALSE;
   for (i = 0; i < C51_NREGS; i++)
@@ -13093,10 +13099,14 @@ c51PassThrough (iCode *first, iCode *send, iCode *call, const int *reg)
         return FALSE;
       inputs++;
     }
-  /* c51ForwardArgs already matched each nonconstant SEND to an input
-     of the same width. Reject added constants and omitted inputs. */
+  /* Each nonconstant SEND matches one input of the same width. A byte
+     literal in a separate ACC argument needs only CLR A or MOV A,#n.
+     Leave that SEND to c51Send and require all inputs to be accounted for. */
   for (ic = send; ic != call; ic = ic->next)
     {
+      if (ic->argreg >= C51_NAMED_BASE && isOperandLiteral (IC_LEFT (ic)) &&
+          operandSize (IC_LEFT (ic)) == 1 && c51ArgByte (ic->argreg, 0, FALSE) == C51_ACC)
+        continue;
       if (c51Immediate (IC_LEFT (ic)))
         return FALSE;
       inputs--;
@@ -13108,7 +13118,7 @@ c51PassThrough (iCode *first, iCode *send, iCode *call, const int *reg)
    outgoing ABI registers. The ordinary sender installs any literals
    after the parallel moves. A continuing call needs stricter checks. */
 static bool
-c51ForwardArgs (iCode *first)
+c51ForwardArgs (iCode *first, bool beforeSave)
 {
   iCode *send, *call, *end;
   int reg[C51_NREGS] = {0};
@@ -13140,15 +13150,17 @@ c51ForwardArgs (iCode *first)
       if (src == send || src->op != RECEIVE || operandSize (IC_LEFT (call)) != operandSize (IC_RESULT (src)))
         return FALSE;
       for (i = 0; i < operandSize (IC_LEFT (call)); i++)
-        reg[c51ArgByte (call->argreg, i, FALSE)] = 1 + c51ArgByte (src->argreg, i, TRUE);
+        reg[c51ArgByte (call->argreg, i, FALSE)] = 1 + c51ArgByte (src->argreg, i, !beforeSave);
     }
   if (!call || call->op != CALL || !FUNC_ISKEIL (operandType (IC_LEFT (call))) || call->parmBytes)
     return FALSE;
   end = call->next;
-  if (!c51ReturnedValue (call) && (!end || end->op != LABEL || IC_LABEL (end) != returnLabel) &&
-      !c51PassThrough (first, send, call, reg))
+  /* The parallel mover takes sources in R0..R7 only. Before the
+     prologue saves SFRs we can accept only an identity mapping. */
+  if (!beforeSave && (c51ReturnedValue (call) || (end && end->op == LABEL && IC_LABEL (end) == returnLabel)))
+    c51MoveFromBank (reg);
+  else if (!c51PassThrough (first, send, call, reg))
     return FALSE;
-  c51MoveFromBank (reg);
   for (; first != send; first = first->next)
     first->generated = 1;
   for (; send != call; send = send->next)
@@ -14001,7 +14013,7 @@ gen51Code (iCode * lic)
         continue;
 
       if (ic->op == RECEIVE && currFunc && FUNC_ISKEIL (currFunc->type) &&
-          !options.nopeep && (c51ForwardArgs (ic) || c51ByteExpression (ic)))
+          !options.nopeep && (c51ForwardArgs (ic, FALSE) || c51ByteExpression (ic)))
         continue;
 
       if (options.keil_helpers && currFunc && FUNC_ISKEIL (currFunc->type))

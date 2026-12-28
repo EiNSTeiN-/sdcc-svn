@@ -943,6 +943,60 @@ def check_forward(cwd, cc, sim):
                     expect(dump(out, 0x4280, 6), expected, name + " callback addresses")
 
 
+def check_pass(cwd, cc, sim):
+    """Forward the incoming tagged pointer and ACC through a direct call."""
+    # Record A, R3, R2 and R1 in XDATA before destroying all active Rn,
+    # A, B and DPTR. Drive the caller from the simulator in each bank.
+    record = bytes.fromhex("90 42 80 f0 a3 eb f0 a3 ea f0 a3 e9 f0")
+    record += bytes(b for i in range(8) for b in (0x78+i, 0xc0+i))
+    record += bytes.fromhex("74 d9 75 f0 3c 90 71 4b 22")
+    # All four register banks are live. Keep the frame pointer outside them.
+    flags = ["-mmcs51", "--model-large", "--std-sdcc11", "--opt-code-size",
+             "--function-sections", "--data-loc", "0x30", "--Werror"]
+    body = bytes.fromhex("12 20 3a 90 0a 67 22")
+    share = ["-Wl-bC51F_zero=0x57b4:0x57bc", "-Wl-c51-suffix=C51F_writer:C51F_zero"]
+    for mode in ("--keil-data", "--keil-generic-pointers"):
+        for extra in ([], ["--stack-auto", "--fomit-frame-pointer"], ["--stack-auto", "--no-peep"]):
+            shared = "--fomit-frame-pointer" in extra
+            options = [*flags, mode, *extra, *(share if shared else [])]
+            addr = compile_objects(cwd, cc, options, ("pass",))
+            if shared:
+                expect((addr["zero"], addr["writer"]), (0x57b4, 0x57b5), "shared byte writer")
+            if "--no-peep" not in extra:
+                data = image(cwd)
+                expect(bytes(data[addr["special"]+i] for i in range(7)),
+                       bytes.fromhex("12 21 23 90 0a 67 22"), "SFR arguments in place")
+                for name, prefix in (("writer", b""), ("zero", b"\xe4"), ("constant", b"\x74\xa7")):
+                    code = prefix + body
+                    expect(bytes(data[addr[name]+i] for i in range(len(code))), code, name + " body")
+            for bank in range(4):
+                for name in ("writer", "zero", "constant", "moved", "again", "saved", "framed"):
+                    inputs = (5, 4, 0) if name == "moved" else (3, 2, 1)
+                    pointer = bytes([(1, 0, 0xfe, 0xff)[bank], 0x47, 0x32])
+                    initial, setup = registers(bank, addr["stop"], dict(zip(inputs, pointer)))
+                    setup += ["set mem sfr 0xe0 0x69", "set mem rom 0x203a " + " ".join(map(str, record))]
+                    out, regs = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial,
+                                        ["dump /h xram 0x4280 0x4283 4", "dump /h sfr 224 224 1"])
+                    value = {"zero": 0, "constant": 0xa7}.get(name, 0x69)
+                    expect(dump(out, 0x4280, 4), bytes([value]) + pointer, name + " forwarded inputs")
+                    if name == "again":
+                        expect(dump(out, 224, 1), b"\x69", "live byte across call")
+                    else:
+                        expect(dump(out, 128, 4)[2:], b"\x67\x0a", name + " slot in DPTR")
+                    if name == "saved":
+                        expect((regs[0], regs[7]), (initial[bank*8], initial[bank*8+7]), "preserved R0 and R7")
+
+                # Snapshot A, B, DPH and DPL in DATA before overwriting DPTR.
+                capture = bytes.fromhex("f5 40 85 f0 41 85 83 42 85 82 43 90 31 52 22")
+                initial, setup = registers(bank, addr["stop"], {})
+                setup += ["set mem sfr 0x82 0x32 0x47", "set mem sfr 0xf0 0x86", "set mem sfr 0xe0 0x69",
+                          "set mem rom 0x2123 " + " ".join(map(str, capture))]
+                out, _ = execute(cwd, sim, setup, addr["special"], addr["stop"], bank, initial,
+                                 ["dump /h iram 0x40 0x43 4"])
+                expect(dump(out, 0x40, 4), bytes.fromhex("69 86 47 32"), "forward ACC, B and DPTR")
+                expect(dump(out, 128, 4)[2:], b"\x67\x0a", "slot after DPTR input")
+
+
 def check_queue(cwd, cc, sim):
     """Enter both queue conventions without a matching compiler-generated caller."""
     # Return 0x5100 + R7 in DPTR and destroy all eight active registers.
