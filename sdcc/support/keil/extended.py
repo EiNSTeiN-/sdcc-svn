@@ -265,7 +265,7 @@ def execute(cwd, sim, setup, start, stop, bank, initial, extra=()):
 BANKS = "0x90,0x30,0x8000,0x1800,0x35,0x80"
 
 
-def bank_chips(data):
+def bank_chips(data, *, sparse=False):
     # Decode the chip contents from the linker's HEX. Use distinct physical
     # chips at the same PC. Only writes to the selector switch the decoder.
     chips = [
@@ -280,6 +280,15 @@ def bank_chips(data):
     ]
     for page in (1, 2, 3):
         start = (page << 16) + 0x8000
+        if sparse:
+            # Write only occupied blocks of the selected chip. No rebasing
+            # of scattered routines to the beginning of a window.
+            for base in sorted({a & ~31 for a in data if a >> 16 == page}):
+                if base < start:
+                    raise AssertionError(f"code below bank window at {base:06x}")
+                values = (data.get(a, 255) for a in range(base, base+32))
+                chips.append(f"set mem page{page} {base-start} " + " ".join(map(str, values)))
+            continue
         content = bytes(data[a] for a in sorted(data) if a >> 16 == page)
         expect(content, bytes(data[start+i] for i in range(len(content))), "contiguous window")
         for i in range(0, len(content), 32):
@@ -287,15 +296,19 @@ def bank_chips(data):
     return chips
 
 
-def check_banks(cwd, cc, sim, flags):
+def check_banks(cwd, cc, sim, flags, *, scatter=False):
+    pc = 0xb4ed if scatter else 0x8000
+    if scatter:
+        flags = [*flags, "--function-sections", "-Wl-bC51F_outer=0x1b4ed:0x1b53e",
+                 "-Wl-bC51F_leaf=0x2b4ed:0x2b53e"]
     addr = compile_objects(cwd, cc, [*flags, "--keil-banks", BANKS], ("banks", "gates"))
     data = image(cwd)
-    expect(addr["_c51_body_outer"], 0x18000, "outer body")
-    expect(addr["_c51_body_leaf"], 0x28000, "leaf body")
+    expect(addr["_c51_body_outer"], 0x10000 + pc, "outer body")
+    expect(addr["_c51_body_leaf"], 0x20000 + pc, "leaf body")
     expect(addr["outer"], 0x1800, "first common gate")
     table = bytes(data[addr["table"]+i] for i in range(4))
     expect(table, addr["leaf"].to_bytes(2, "big") + b"\x23\x45", "CODE callbacks")
-    chips = bank_chips(data)
+    chips = bank_chips(data, sparse=scatter)
     chips.append("set mem rom 0x2345 0x0f 0x22")  # existing INC R7 / RET entry
     for bank in range(4):
         x = (5 - 7*bank) & 255

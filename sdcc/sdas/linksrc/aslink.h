@@ -660,6 +660,7 @@ struct  area
         a_uint  a_addr;         /* Beginning address of area */
         a_uint  a_size;         /* Total size of the area */
         int     a_bset;         /* Area base address set */
+        struct c51_function *a_function; /* MCS-51 per-function CODE area */
 /* sdld specific */
         a_uint  a_unaloc;       /* Total number of unallocated bytes, for error reporting */
 /* end sdld specific */
@@ -1226,6 +1227,9 @@ extern  VOID            c51_bad_record(void);
 extern  VOID            c51_record(char *line);
 extern  VOID            c51_resolve(void);
 extern  VOID            c51_config(char *line);
+extern  int             c51_functions;
+extern  VOID            c51_function_base(struct area *area, a_uint base);
+extern  int             c51_same_page(a_uint site, a_uint target, int absolute);
 extern  int             c51_place(struct area *area);
 extern  a_uint          lnksect2(struct area *tap, int locIndex);
 extern  a_uint          c51_code_limit(void);

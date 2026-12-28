@@ -533,7 +533,7 @@ a_uint find_empty_space(a_uint start, a_uint size, char *id, unsigned long *map,
                 a_uint a = start;
                 i = start >> 5;
                 j = (start + size) >> 5;
-                mask = -(1 << (start & 0x1F));
+                mask = -(1UL << (start & 0x1F));
 
                 if (j > map_size) {
                         fprintf(stderr, "internal memory limit is exceeded for %s; memory size = 0x%06X, address = 0x%06X\n", id, map_size << 5, start + size - 1);
@@ -557,7 +557,7 @@ a_uint find_empty_space(a_uint start, a_uint size, char *id, unsigned long *map,
                         if (start > a)
                                 continue;
 
-                        mask &= (1 << ((start + size) & 0x1F)) - 1;
+                        mask &= (1UL << ((start + size) & 0x1F)) - 1;
                         if (i < map_size && map[i] & mask) {
                                 k = 32;
                                 for (b=0x80000000; b!=0; b>>=1, k--) {
@@ -581,7 +581,7 @@ a_uint allocate_space(a_uint start, a_uint size, char *id, unsigned long *map,  
         a_uint a = start;
         i = start >> 5;
         j = (start + size) >> 5;
-        mask = -(1 << (start & 0x1F));
+        mask = -(1UL << (start & 0x1F));
         map_size /= sizeof(*map); /* Convert from bytes to number of elements */
 
         if (j > map_size) {
@@ -596,11 +596,14 @@ a_uint allocate_space(a_uint start, a_uint size, char *id, unsigned long *map,  
                         mask = 0xFFFFFFFF;
                         a += 32;
                 }
-                mask &= (1 << ((start + size) & 0x1F)) - 1;
-                if (i < map_size && map[i] & mask) {
-                        fprintf(stderr, "memory overlap near 0x%X for %s\n", a, id);
+                /* A section ending at the last byte of the last bank
+                 * has no partial word after the loop. */
+                mask &= (1UL << ((start + size) & 0x1F)) - 1;
+                if (mask && i < map_size) {
+                        if (map[i] & mask)
+                                fprintf(stderr, "memory overlap near 0x%X for %s\n", a, id);
+                        map[i] |= mask;
                 }
-                map[i] |= mask;
         }
         return start;
 }
@@ -762,6 +765,8 @@ setarea(void)
                                 fprintf(stderr,
                                 "ASlink-Warning-No definition of area %s\n", id);
                                 lkerr++;
+                        } else if (TARGET_IS_8051 && ap->a_function) {
+                                c51_function_base(ap, v);
                         } else {
                                 ap->a_addr = v;
                                 ap->a_bset = 1;
@@ -891,6 +896,8 @@ VOID lnkarea2 (void)
                 }
                 else if (!TARGET_IS_8051 || !c51_place(ap)) /* Ordinary relocatable sections */
                 {
+                        int pinned = c51_functions && locIndex == 1 && ap->a_bset;
+                        a_uint base = ap->a_addr;
                         if (ap->a_bset == 0)
                         {
                                 ap->a_addr = rloc[locIndex];
@@ -898,6 +905,10 @@ VOID lnkarea2 (void)
                         }
 
                         rloc[locIndex] = lnksect2(ap, locIndex);
+                        if (pinned && ap->a_size && ap->a_addr != base) {
+                                fprintf(stderr, "?ASlink-Error-Pinned CODE area %s overlaps another area\n", ap->a_id);
+                                lkexit(ER_FATAL);
+                        }
                 }
 
                 if (!strcmp(ap->a_id, "BSEG_BYTES") && (ap->a_axp->a_addr >= 0x20))

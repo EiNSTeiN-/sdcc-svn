@@ -13,6 +13,13 @@ struct interface {
 
 static struct interface *interfaces;
 static int c51_active;
+int c51_functions;
+
+struct c51_function {
+        char *label;
+        unsigned window;       /* zero for ordinary CODE, bank + 1 for a body */
+        a_uint limit;          /* optional exclusive end of a caller-supplied slot */
+};
 
 struct reservation {
         struct reservation *next;
@@ -57,6 +64,62 @@ bank_error(const char *message)
 {
         fprintf(stderr, "?ASlink-Error-C51 banks: %s\n", message);
         lkexit(ER_FATAL);
+}
+
+static void
+function_error(struct area *a, const char *message)
+{
+        fprintf(stderr, "?ASlink-Error-C51 function %s: %s\n", a->a_id, message);
+        lkexit(ER_FATAL);
+}
+
+/* The object directory precedes all C51 records. A local function has an
+ * area and a label here, but need not be in the global symbol table. */
+static void
+function_record(void)
+{
+        char *name = c51_field();
+        int i;
+        for (i = 0; i < hp->h_narea; ++i) {
+                struct areax *part = hp->a_list[i];
+                struct area *a;
+                if (!part || strcmp(part->a_bap->a_id, name))
+                        continue;
+                a = part->a_bap;
+                if (a->a_function || a->a_axp != part)
+                        function_error(a, "duplicate area, use distinct module and function names");
+                if (a->a_flag != A_CODE || (strncmp(name, "C51F_", 5) && strncmp(name, "C51L_", 5)))
+                        c51_bad_record();
+                a->a_function = (struct c51_function *) new(sizeof(*a->a_function));
+                a->a_function->label = strsto(c51_field());
+                a->a_function->window = c51_number(256);
+                c51_functions = 1;
+                return;
+        }
+        c51_bad_record();
+}
+
+/* -b AREA=base[:end] uses an exclusive limit. Only an explicit function
+ * record enables this extension to the ASlink base expression. */
+void
+c51_function_base(struct area *a, a_uint base)
+{
+        int c = getnb();
+        if (a->a_bset)
+                function_error(a, "duplicate base");
+        if (c == ':') {
+                char *end;
+                unsigned long value = strtoul(ip, &end, 0);
+                if (ip == end || value <= base || value > 0x1000000)
+                        function_error(a, "invalid exclusive end");
+                a->a_function->limit = value;
+                ip = end;
+                c = getnb();
+        }
+        if (c && c != ';')
+                function_error(a, "invalid base or exclusive end");
+        a->a_addr = base;
+        a->a_bset = 1;
 }
 
 void
@@ -151,6 +214,45 @@ resolve_banks(void)
         }
 }
 
+/* Single functions use normal ASxxxx area relocations. An explicit base
+ * is an exact placement, even if the ordinary allocator would move it. */
+static int
+place_function(struct area *a)
+{
+        struct c51_function *fn = a->a_function;
+        struct areax *part = a->a_axp;
+        a_uint first = 0, end = banks.active ? banks.window : 0x10000;
+        a_uint start;
+        int pinned = a->a_bset;
+
+        if (part->a_axp)
+                function_error(a, "another object contributes to the same area");
+        if (fn->window) {
+                unsigned n = fn->window - 1;
+                if (!banks.active || !banks.used[n])
+                        function_error(a, "missing bank declaration");
+                first = (n << 16) | banks.window;
+                end = (n + 1) << 16;
+        } else if (!pinned) {
+                return 0;       /* follows the ordinary CODE location counter */
+        }
+        start = pinned ? a->a_addr : first;
+        if (start < first || start >= end || fn->limit > end)
+                function_error(a, "outside its CODE window");
+        if (fn->limit)
+                end = fn->limit;
+        if (part->a_size > end - start)
+                function_error(a, "does not fit the assigned CODE interval");
+        a->a_addr = start;
+        a->a_bset = 1;
+        lnksect2(a, 1);
+        if (pinned && a->a_addr != start)
+                function_error(a, "placement overlaps another CODE area");
+        if (a->a_addr > end - part->a_size)
+                function_error(a, "CODE window overflow");
+        return 1;
+}
+
 /* These areas have their own location counters. Advancing the ordinary
  * CODE counter here would move following common routines into a bank. */
 int
@@ -158,6 +260,8 @@ c51_place(struct area *area)
 {
         unsigned start, limit, end;
         struct areax *x;
+        if (area->a_function)
+                return place_function(area);
         if (!banks.active || !(area->a_flag & A_CODE))
                 return 0;
         if (!strcmp(area->a_id, "C51GATES")) {
@@ -199,6 +303,18 @@ c51_code_limit(void)
         return banks.active ? ((banks.mask >> banks.shift) + 1u) << 16 : 65536;
 }
 
+/* AJMP and ACALL read the high five bits of the PC after the instruction.
+ * The 16-bit PC wraps independently of the selector. Absolute CPU operands
+ * use the current mapping, and common CODE is visible in every bank. */
+int
+c51_same_page(a_uint site, a_uint target, int absolute)
+{
+        if (((site + 2) ^ target) & 0xf800)
+                return 0;
+        return absolute || (banks.active && target < banks.window) ||
+               (site >> 16) == (target >> 16);
+}
+
 void
 c51_check_range(a_uint addr, a_uint size)
 {
@@ -224,7 +340,11 @@ c51_check_code(void)
                 for (x = a->a_axp; x; x = x->a_axp) {
                         if (!x->a_size)
                                 continue;
+                        if (a->a_function && !a->a_function->window &&
+                            (x->a_addr >= 0x10000 || x->a_size > 0x10000 - x->a_addr))
+                                function_error(a, "CODE window overflow");
                         if (banks.active && strncmp(a->a_id, "C51B", 4) &&
+                            !(a->a_function && a->a_function->window) &&
                             x->a_addr + x->a_size > banks.window)
                                 bank_error("common CODE extends into the bank window");
                         c51_check_range(x->a_addr, x->a_size);
@@ -236,7 +356,15 @@ void
 c51_map(FILE *out)
 {
         struct binding *b;
+        struct area *a;
         c51_overlay_map(out);
+        if (c51_functions)
+                fputc('\n', out);
+        for (a = areap; a; a = a->a_ap)
+                if (a->a_function)
+                        fprintf(out, "C51 function %06x %06x %s %s %s\n",
+                                (unsigned)a->a_addr, (unsigned)a->a_size, a->a_id,
+                                a->a_axp->a_bhp->m_id, a->a_function->label);
         if (banks.active)
                 fprintf(out, "\nC51 common gates %04x, bank window %04x-ffff, selector %02x mask %02x\n",
                         banks.gates, banks.window, banks.selector, banks.mask);
@@ -329,6 +457,8 @@ c51_record(char *line)
                 hp->h_c51 = c51_active = 1;
         } else if (!hp->h_c51) {
                 c51_bad_record();
+        } else if (!strcmp(kind, "function")) {
+                function_record();
         } else if (!strcmp(kind, "bank")) {
                 banks.active = 1;
                 banks.used[c51_number(255)] = 1;

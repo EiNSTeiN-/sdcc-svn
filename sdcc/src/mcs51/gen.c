@@ -14049,7 +14049,7 @@ gen51Code (iCode * lic)
 
   /* now do the actual printing */
   printLine (genLine.lineHead, codeOutBuf);
-  if (currFunc && FUNC_KEIL_GATE (currFunc->type))
+  if (currFunc && (options.function_sections || FUNC_KEIL_GATE (currFunc->type)))
     dbuf_printf (codeOutBuf, "\t.area %s\n", options.code_seg);
 
   /* destroy the line list */

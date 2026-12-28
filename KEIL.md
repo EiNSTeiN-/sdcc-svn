@@ -1,6 +1,6 @@
 # Keil C51 support for the SDCC 8051 compiler
 
-Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com/mjagdis-imports/sdcc-svn/commit/6efc37c8f), the revision used by the reference toolchain. The changes are opt-in. The compiler still emits ASxxxx XH3 objects.
+Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com/mjagdis-imports/sdcc-svn/commit/6efc37c8f), the revision used by the reference toolchain. The ABI and placement features are opt-in. The MCS-51 linker also corrects the [page check for short transfers](#page-local-calls) in ordinary links. The compiler still emits ASxxxx XH3 objects.
 
 ## Roadmap
 
@@ -15,6 +15,7 @@ Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com
 | Generate calls to C51 pointer primitives | Check slot transfers, live pointers and ordered post-add | Implemented with `--keil-helpers` |
 | Keep short register-only functions compact | Check complete entries for an accumulator read, a mask and merge, and tail calls | Implemented for the expressions below |
 | Link a consistent runtime | Compare arithmetic, floats and memory operations against independent expectations | Covered by the runtime fixture in all six builds |
+| Place whole functions independently | Relink public and local calls, callbacks and bank bodies at different addresses | Implemented with [`--function-sections`](#independent-function-areas) and ASlink bases |
 | Qualify each firmware build | Check its layout, addresses, calling convention, linked size and observations | Per consumer |
 
 ### TODOs
@@ -42,6 +43,8 @@ Checked items have executable tests in this branch. Unchecked items remain open.
   **Verified** in [overlays.c](sdcc/support/keil/overlays.c) and [neighbors.c](sdcc/support/keil/neighbors.c) with `--keil-overlays`. Two sibling calls share their locals and second parameters. A real timer interrupt fires during a nested call in the simulator. The tests check the result after return, fixed RAM, stack balance, startup writes, recursion, archive extraction, indirect calls and region overflow.
 
 - [ ] **6. Place and link a complete firmware image.** Combine startup code, vectors, bank entries, runtime routines, application code and data in a reproducible link. Check placement, bank capacity, page-local calls and agreement on calling conventions across object files. Report unresolved imports, collisions and overflows.
+
+  [Independent function areas](#independent-function-areas) let an external placement tool supply addresses and size limits directly to ASlink. Automatic packing, page relaxation and complete image ownership remain open.
 
   **Done when** a clean build produces a bootable test image and a map accounting for every required region without patching functions into an existing image. Boot it in a simulator and compare initialization, interrupts, cross-bank callbacks and ordered memory accesses against independent expectations. Repeat the layout and behavior checks for each target firmware.
 
@@ -618,6 +621,63 @@ Each gate uses ACC on entry. It preserves argument registers, B, DPTR and carry.
 
 The linker checks for inconsistent declarations, impossible selectors, overflow, gate collisions and fixed entries inside linked CODE. An import reserves only an entry point. The owner must account for the full extent of existing routines. This scheme uses two-byte function pointers in small, medium and large models. The processor or simulator must map the linear pages into the configured window. The [tests](sdcc/support/keil/extended.py) use separate ROM chips in `s51` and exercise both indirect and direct calls.
 
+### Independent function areas
+
+Compile with `-mmcs51 --function-sections` to give every emitted function body its own relocatable CODE area. This works with ordinary SDCC C and with C51 declarations. No annotation is required on a movable function. Stock r13081's `--codeseg` selects a segment for the translation unit. In a three-function test with successive `#pragma codeseg` directives, stock MCS-51 put all three functions in the final segment.
+
+The [example](sdcc/support/keil/sections.c) contains a file-local function, a caller, a public jump and a table of callbacks.
+
+```c
+static uint8_t adjust(uint8_t n) { return n + 1; }
+uint8_t twice(uint8_t n) { return adjust(adjust(n)); }
+uint8_t gate(uint8_t n) { return twice(n); }
+typedef uint8_t (*callback)(uint8_t);
+const __code callback targets[] = {adjust, twice};
+```
+
+Use the matching compiler, assembler and linker. Start in the repository root and put the outputs in a separate directory.
+
+```sh
+src="$PWD/sdcc/support/keil"
+mkdir -p section-test
+cd section-test
+set -- -mmcs51 --model-large --stack-auto --std-sdcc11 --opt-code-size --keil-data
+"$prefix/bin/sdcc" "$@" --function-sections -c "$src/sections.c"
+"$prefix/bin/sdcc" "$@" -Wl-bC51L_sections.adjust=0x99d4:0x99da \
+    -Wl-bC51F_twice=0xb4ed:0xb4f3 -Wl-bC51F_gate=0xb3f6:0xb3f9 \
+    -o app.ihx sections.rel
+grep '^C51 function' app.map
+```
+
+The linker reads `-b AREA=start` as an exact function address. An optional `:end` supplies an exclusive upper bound. The first function above may use bytes 99d4h through 99d9h. The end is a size check. Unused bytes in a larger interval remain available. Pin every required location explicitly and verify the complete map against the image owners. Ordinary unpinned functions follow the CODE counter. A pin does not advance that counter. A collision, a second base for the same function, a body outside its bank or a function exceeding its limit fails the link. Functions that fit are emitted at their requested addresses.
+
+The map lists the linear address and length in hex, followed by area, module and assembly label. It preserves the full name even for an internal function.
+
+```text
+C51 function 0099d4 000006 C51L_sections.adjust sections _adjust
+C51 function 00b4ed 000006 C51F_twice sections _twice
+C51 function 00b3f6 000003 C51F_gate sections _gate
+```
+
+`C51F_name` identifies a public definition. `C51L_module.name` identifies a static definition using SDCC's sanitized source filename stem. Choose distinct stems for modules that contain equally named local functions. ASlink compares area names without regard to case. Ambiguous areas fail the link. The assembler records a reference to a local target using its area index. The C symbol stays private. The object also carries a `;!C51 function` record with area, label and window number (zero for ordinary CODE, bank plus one for a switched body). ASlink provides the usual `s_` and `l_` symbols for the area start and length.
+
+With these bases the local call, tail jump and fixed three-byte gate contain the following bytes.
+
+```asm
+; b4ed   12 99 d4
+    lcall _adjust
+; b4f0   02 99 d4
+    ljmp  _adjust
+; b3f6   02 b4 ed
+    ljmp  _twice
+```
+
+The callback table contains `99 d4 b4 ed` with `--keil-data` and `d4 99 ed b4` with ordinary scalar order. Moving either function updates both the instructions and the table. The [tests](sdcc/support/keil/sections.py) link this object twice, exercise both layouts in the simulator and reject a two-byte slot for the three-byte gate.
+
+For functions already executing in a selected bank, supply the 16-bit CPU addresses in that window. An external image builder owns the translation to physical flash offsets. For an explicit `__keil_bank(2)` definition, keep the public switching gate in `C51GATES` and place the body at a linear address such as `-Wl-bC51F_leaf=0x2b4ed:0x2b53e` with the [bank configuration](#code-entries-and-banks). The gate calls CPU address b4edh. The bank test executes two bodies at that same CPU address on different chips and checks the nested return.
+
+This option preserves complete functions and the chosen transfer widths. Constants, startup code and switch gates keep their existing areas. Choose short transfers separately. Factoring repeated tails, splitting functions into pieces, selecting gaps and shortening eligible calls after placement still require separate work.
+
 ### Page-local calls
 
 ```c
@@ -630,6 +690,8 @@ __bit finish(void) __keil
 ```
 
 This emits `ACALL _arm`, `SETB C`, `RET`. Apply `__acall` to a direct target when its address and the PC immediately after the call share the same 2 KiB page. Check both addresses after linking. Other calls keep their usual selection. The annotation is independent of the register and storage conventions.
+
+ASlink checks explicit `ACALL` and `AJMP` relocations against the 16-bit PC after the two-byte instruction. At d7fdh the page starts at d000h. At d7feh and d7ffh it starts at d800h. At fffeh the PC wraps to 0000h. A direct transfer between different physical windows is invalid even when both CPU addresses share a page. The check applies to MCS-51 links with or without function areas. A failed short transfer reports a page relocation error. Use a long transfer when the target may be outside that page.
 
 ### Accumulator reads, byte expressions and tail calls
 

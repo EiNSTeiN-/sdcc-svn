@@ -79,7 +79,7 @@ c51Interfaces (FILE *of)
 {
   symbol *sym;
   sym_link *block;
-  bool marked = options.keil_overlays || indirectBlocks;
+  bool marked = options.keil_overlays || options.function_sections || indirectBlocks;
   set *reserved = NULL;
   set *functions = privateInterfaces ? unionSets (privateInterfaces, publics, THROW_DEST) : publics;
 
@@ -282,6 +282,30 @@ c51CallGraph (iCode *entry, struct dbuf_s *out)
                fn->addrtaken ? "A" : "", opaque ? "O" : "", FUNC_KEIL_SPACE (type) ? "F" : "");
 }
 
+/* Keep the C binding of a static symbol. ASxxxx can relocate references
+   to it through the area index even when no global symbol is exported. */
+static void
+c51FunctionArea (symbol *sym, struct dbuf_s *out)
+{
+  sym_link *t = sym->type;
+  char name[256];  /* SDAS NCPS, including space for the linker's s_ and l_. */
+  int n;
+
+  if (IS_STATIC (sym->etype))
+    n = snprintf (name, sizeof (name), "C51L_%s.%s", moduleName, sym->name);
+  else
+    n = snprintf (name, sizeof (name), "C51F_%s", sym->name);
+  if (n < 0 || (size_t)n + 2 >= sizeof (name))
+    {
+      werror (E_C51_INTERFACE, "function area name is too long for SDAS");
+      return;
+    }
+
+  dbuf_printf (out, "\t.area %s (CODE)\n;!C51 function %s %s%s %u\n",
+               name, name, FUNC_KEIL_GATE (t) ? "__c51_body" : "", sym->rname,
+               FUNC_KEIL_GATE (t) ? FUNC_KEIL_BANK (t) + 1u : 0u);
+}
+
 /* Keep all references, including those in the defining module, on
    the common entry. Only the gate itself can see the window label.
    The linker supplies the device-specific operands and bank bases. */
@@ -297,6 +321,8 @@ c51FunctionEntry (symbol *sym, struct dbuf_s *out)
     addSet (&privateInterfaces, sym);
   if (!FUNC_KEIL_GATE (t))
     {
+      if (options.function_sections)
+        c51FunctionArea (sym, out);
       emitcode ("", "%s:", sym->rname);
       return;
     }
@@ -320,7 +346,11 @@ c51FunctionEntry (symbol *sym, struct dbuf_s *out)
   dbuf_printf (out, "\tlcall\t__c51_body%s\n\tpop\t__c51_selector\n", sym->rname);
   if (FUNC_KEIL_TAGGED (t))
     dbuf_append_str (out, "\tpop\t__c51_marker\n");
-  dbuf_printf (out, "\tret\n\t.area C51B%u (CODE)\n", FUNC_KEIL_BANK (t));
+  dbuf_append_str (out, "\tret\n");
+  if (options.function_sections)
+    c51FunctionArea (sym, out);
+  else
+    dbuf_printf (out, "\t.area C51B%u (CODE)\n", FUNC_KEIL_BANK (t));
   if (!IS_STATIC (sym->etype))
     dbuf_printf (out, "\t.globl __c51_body%s\n", sym->rname);
   emitcode ("", "__c51_body%s:", sym->rname);

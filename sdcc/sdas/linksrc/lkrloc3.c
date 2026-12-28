@@ -551,12 +551,14 @@ relr3(void)
 
                         /*
                          * Calculate absolute destination
-                         * relv must be on same 2K page as pc
+                         * relv must be on the same 2K page.
                         */
                         relv = adb_2b(reli, rtp);
 
-                        if ((relv & ~((a_uint) 0x000007FF)) !=
-                            ((pc + rtp - rtofst) & ~((a_uint) 0x000007FF))) {
+                        {
+                                a_uint site = pc + rtp - rtofst;
+                                if (TARGET_IS_8051 ? !c51_same_page(site, relv, rindex == 0xffff) :
+                                    ((relv ^ site) & ~((a_uint)0x7ff)))
                                         error = 6;
                         }
 

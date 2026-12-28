@@ -288,6 +288,7 @@ struct options
     int keil_data;               /* MCS51 - C51 data layout and generic pointer tags */
     int keil_helpers;            /* MCS51 - call C51 register-based slot helpers */
     int keil_overlays;           /* MCS51 - let sdld allocate automatic storage */
+    int function_sections;       /* MCS51 - one relocatable CODE area per function */
     int stack_size;             /* MCS51/DS390 - Tells the linker to allocate this space for stack */
     int acall_ajmp;             /* MCS51 - Use acall/ajmp instead of lcall/ljmp */
     int no_ret_without_call;    /* MCS51 - Do not use ret independent of acall/lcall */
