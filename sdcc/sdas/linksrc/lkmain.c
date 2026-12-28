@@ -1786,6 +1786,7 @@ char *usetxt_8051[] = {
         "  -b   area base address = expression",
         "  -g   global symbol = expression",
         "  -c51-relax=AREA  Shorten eligible MCS-51 transfers in a pinned function",
+        "  -c51-suffix=ENTRY:OWNER  Share a verified function suffix",
         "  -c51-measure     Report sizes only, without allocating or emitting code",
         "Map format:",
         "  -m   Map output generated as (out)file[.map]",

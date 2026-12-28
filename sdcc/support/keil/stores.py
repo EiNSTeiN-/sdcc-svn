@@ -1,4 +1,7 @@
 """Exercise volatile stores from live DPTR, ACC and register arguments."""
+from pathlib import Path
+import shutil
+
 from check import HERE, check_events, dump, expect, run, symbols
 from extended import execute, image, registers
 
@@ -17,9 +20,17 @@ def check_stores(cwd, cc, sim):
             "void stop(void) {}\nvoid main(void) { stop(); }\n")
         run(cwd, cc, *args, "-c", HERE / "stores.c")
         run(cwd, cc, *args, "-c", "destination.c")
-        run(cwd, cc, *args, "-o", "app.ihx", "destination.rel", "stores.rel")
+        suffix = "-Wl-c51-suffix=C51F_publish:C51F_pair"
+        pins = ["-Wl-bC51F_pair=0xbb13:0xbb21", suffix] if big else []
+        run(cwd, cc, *args, *pins, "-o", "app.ihx", "destination.rel", "stores.rel")
         addr = symbols(cwd)
         data = image(cwd)
+        if big:
+            expect((addr["pair"], addr["publish"]), (0xbb13, 0xbb17), "shared entry")
+            rows = (cwd / "app.map").read_text().splitlines()
+            expect("C51 suffix 00bb17 00000a C51F_publish C51F_pair" in rows, True, "suffix map")
+            expect("C51 function 00bb17 000000 C51F_publish stores _publish" in rows,
+                   True, "shared entry consumes no extra bytes")
         word = bytes.fromhex("ee f0 a3 ef f0" if big else "ef f0 a3 ee f0")
         tail = b"\x90" + active.to_bytes(2, "big") + word
         for name in ("publish", "pair", "publish_low", "pair_low", "store_first"):
@@ -68,3 +79,70 @@ def check_stores(cwd, cc, sim):
                             ["dump /h sfr 224 224 1"])
         expect(regs[4:], initial[20:24], "fallback preserved registers")
         expect(dump(out, 224, 1)[0], 0x3d, "low byte from volatile readback")
+
+    check_suffix(cwd, Path(shutil.which(cc) or cc).absolute().parent)
+
+
+def check_suffix(cwd, tools):
+    """Equal placeholders must not hide different relocation expressions."""
+    selection = "-c51-suffix=C51F_inner:C51F_outer"
+    base = ["-b", "C51F_outer=0x8420"]
+    defs = ["-g", "_left=0x4200", "-g", "_right=0x4200"]
+
+    def assemble(outer, inner):
+        (cwd / "suffix.asm").write_text(f"""
+.module suffix
+.globl __sdcc_c51_v1, _left, _right
+;!C51 v1
+;!C51 function C51F_outer _outer 0
+.area C51F_outer (CODE)
+_outer::
+    {outer}
+    ret
+;!C51 function C51F_inner _inner 0
+.area C51F_inner (CODE)
+_inner::
+    {inner}
+    ret
+;!C51 function C51F_caller _caller 0
+.area C51F_caller (CODE)
+_caller::
+    lcall _inner
+    ljmp _outer
+.area TABLE (CODE)
+    .dw _outer,_inner
+""")
+        run(cwd, tools / "sdas8051", "-plosgff", "suffix.asm")
+
+    def reject(reason, *options):
+        message = run(cwd, tools / "sdld", "-n", *options, *defs, "-i", "bad.ihx",
+                      "suffix.rel", reject=True)
+        if reason not in message:
+            raise AssertionError(message)
+
+    assemble("nop\n    mov dptr,#_left", "mov dptr,#_left")
+    pin = ["-b", "C51F_inner=0x8421:0x8425"]
+    run(cwd, tools / "sdld", "-n", selection, *base, *pin, *defs,
+        "-c51-relax=C51F_caller", "-b", "C51F_caller=0x8410:0x8414",
+        "-b", "TABLE=0x8400", "-i", "app.ihx", "suffix.rel")
+    data = image(cwd)
+    for addr, code in [(0x8400, "84 20 84 21"), (0x8410, "91 21 81 20"), (0x8420, "00 90 42 00 22")]:
+        want = bytes.fromhex(code)
+        expect(bytes(data[addr+i] for i in range(len(want))), want, "shared calls and pointers")
+    expect(len(data), 13, "single emission of shared bytes")
+    reject("overlaps", *base, *pin)
+    reject("overlaps", selection, *base, "-b", "C51F_caller=0x8422")
+    reject("base disagrees", selection, *base, "-b", "C51F_inner=0x8422")
+    reject("exceeds its assigned", selection, *base, "-b", "C51F_inner=0x8421:0x8424")
+    reject("does not fit", selection, "-b", "C51F_outer=0x8420:0x8424")
+    reject("duplicate selection", selection, *base, "-c51-relax=C51F_outer")
+    reject("explicitly placed", selection)
+    reject("expected a shorter", "-c51-suffix=C51F_outer:C51F_inner", *pin)
+    for outer, inner, error in [
+            ("nop\n    mov dptr,#_left", "mov dptr,#_right", "relocations differ"),
+            ("nop\n    mov a,#<_left", "mov a,#>_left", "relocations differ"),
+            ("nop\n    mov a,#<_left", "mov a,#<(_left+1)", "relocations differ"),
+            ("nop\n    movx @dptr,a", "movx a,@dptr", "instructions differ"),
+            ("mov a,#0xf0", "movx @dptr,a", "inside an instruction")]:
+        assemble(outer, inner)
+        reject(error, selection, *base)

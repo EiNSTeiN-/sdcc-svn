@@ -1227,7 +1227,7 @@ extern  VOID            c51_relax_init(void);
 extern  VOID            c51_relax_record(int kind);
 extern  VOID            c51_relax_plan(void);
 extern  VOID            c51_relax_map(FILE *out);
-extern  VOID            c51_relax_emit(struct area *area, a_uint base);
+extern  int             c51_relax_emit(struct area *area, a_uint base);
 
 /* lkc51ovr.c */
 extern  int             c51_overlays;

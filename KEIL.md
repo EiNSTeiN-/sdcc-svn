@@ -758,6 +758,24 @@ C51 transfer C51F_twice 00b3fc 00b3fb AJMP 00b391 C51L_sections.adjust same-page
 
 Both the estimate and a normal link map give the hexadecimal base, decimal original and final lengths, hexadecimal exclusive limit (zero when absent), and fit for each selection. Each transfer row gives the old and new sites, final instruction, destination, symbol or area, and reason. An unresolved placement is shown as `------`. The ordinary `C51 function` rows in a real map contain the allocated lengths.
 
+### Shared suffix entries
+
+Two public C definitions can have different argument lists and still end with the same instructions. For the [two ordered stores](#two-ordered-xdata-stores), the entire body of `publish` matches the last ten bytes of `pair`. Give the linker permission to share exactly that suffix. In a link of the [store fixture](sdcc/support/keil/stores.c) with a definition of `active` at 2beeh, use the following options.
+
+```sh
+-Wl-bC51F_pair=0xbb13:0xbb21 -Wl-c51-suffix=C51F_publish:C51F_pair
+```
+
+The syntax is `-c51-suffix=ENTRY:OWNER` in an ASlink command file. Compile both with `--function-sections`. Pin the owner and leave the entry unpinned, or give the entry the exact matching base and sufficient space. The linker derives bb17h from the end of the fourteen-byte owner and the ten-byte suffix. Both symbols and both calling conventions remain available. Calls and callback tables refer to their normal C names.
+
+```text
+C51 suffix 00bb17 00000a C51F_publish C51F_pair
+C51 function 00bb17 000000 C51F_publish stores _publish
+C51 function 00bb13 00000e C51F_pair stores _pair
+```
+
+The suffix row gives the start and shared length in hexadecimal. The ordinary area length and `l_C51F_publish` are zero because only the owner allocates and emits bytes. The link requires a proper suffix in the same CODE window starting on an instruction boundary, with matching instructions and relocation expressions. Even references to different symbols currently assigned the same address fail the check. Both definitions keep their original widths. An area may participate in only one pair and cannot also be selected for relaxation. The [input restrictions](#link-time-relaxation) apply to both definitions. Other callers can still use relaxation. Without the suffix option the normal overlap check rejects overlapping placements.
+
 ### Page-local calls
 
 ```c

@@ -3,12 +3,12 @@
 
 /* Pass zero collects logical instruction bytes, including T records whose
  * opcode and operand lie in different records. Pass one still performs all
- * normal relocations. Only instruction widths and local branches change. */
+ * normal relocations. A checked suffix shares the owner's bytes. */
 struct reference {
         struct sym *symbol;
         struct area *area;
         a_uint addend;
-        int local_branch;
+        int mode, local_branch;
         struct reference *next;
 };
 
@@ -22,6 +22,7 @@ struct octet {
 
 struct c51_plan {
         struct c51_plan *next;
+        struct c51_plan *owner; /* NULL for relaxation, self for a fixed-width owner */
         char *name;
         struct area *area;
         struct octet *code;
@@ -41,29 +42,15 @@ fail(const char *area, const char *reason)
         lkexit(ER_FATAL);
 }
 
-int
-c51_relax_option(char *line)
+static struct c51_plan *
+select_function(const char *text, size_t len)
 {
         struct c51_plan *p;
         char *name;
-        size_t len;
-
-        if (!strncmp(line, "-c51-measure", 12) && !line[12 + strspn(line+12, " \t\r\n")]) {
-                c51_relaxing = measure = 1;
-                return 1;
-        }
-        if (strncmp(line, "-c51-relax=", 11))
-                return 0;
-        name = line + 11;
-        len = strcspn(name, " \t\r\n;");
-        if (len <= 5 || len >= NCPS || (strncmp(name, "C51F_", 5) && strncmp(name, "C51L_", 5)))
-                fail(name, "expected a C51F_ or C51L_ area name");
-        name += len;
-        name += strspn(name, " \t\r\n");
-        if (*name && *name != ';')
-                fail(line, "extra text after function name");
+        if (len <= 5 || len >= NCPS || (strncmp(text, "C51F_", 5) && strncmp(text, "C51L_", 5)))
+                fail(text, "expected a C51F_ or C51L_ area name");
         name = (char *)new(len + 1);
-        memcpy(name, line + 11, len);
+        memcpy(name, text, len);
         for (p = plans; p; p = p->next)
                 if (!strcmp(p->name, name))
                         fail(name, "duplicate selection");
@@ -72,6 +59,35 @@ c51_relax_option(char *line)
         p->next = plans;
         plans = p;
         c51_relaxing = 1;
+        return p;
+}
+
+int
+c51_relax_option(char *line)
+{
+        const char *name, *end, *rest, *sep;
+        int suffix = !strncmp(line, "-c51-suffix=", 12);
+        if (!strncmp(line, "-c51-measure", 12) && !line[12 + strspn(line+12, " \t\r\n")]) {
+                c51_relaxing = measure = 1;
+                return 1;
+        }
+        if (!suffix && strncmp(line, "-c51-relax=", 11))
+                return 0;
+        name = line + (suffix ? 12 : 11);
+        end = name + strcspn(name, " \t\r\n;");
+        rest = end + strspn(end, " \t\r\n");
+        if (*rest && *rest != ';')
+                fail(line, "extra text after function name");
+        sep = memchr(name, ':', end - name);
+        if (suffix) {
+                struct c51_plan *child, *parent;
+                if (!sep || memchr(sep + 1, ':', end - sep - 1))
+                        fail(name, "expected -c51-suffix=ENTRY:OWNER");
+                child = select_function(name, sep - name);
+                parent = select_function(sep + 1, end - sep - 1);
+                child->owner = parent->owner = parent;
+        } else
+                select_function(name, end - name);
         return 1;
 }
 
@@ -203,6 +219,7 @@ c51_relax_record(int kind)
                         ref->area = hp->a_list[index]->a_bap;
                 }
                 ref->addend = addend;
+                ref->mode = mode;
                 if (addend) {
                         ref->next = interior;
                         interior = ref;
@@ -221,10 +238,10 @@ c51_relax_record(int kind)
                 if (!refs[i])
                         continue;
                 b->relocated = 1;
+                b->ref = refs[i];
                 if (widths[i])
                         i += widths[i] - 1;
                 else {
-                        b->ref = refs[i];
                         if (p->used == p->size)
                                 fail(p->name, "truncated word relocation");
                         b[1].relocated = 1;
@@ -289,12 +306,14 @@ decode(struct c51_plan *p)
                 if (!transfer(op))
                         continue;
                 ref = b[1].ref;
-                if (!ref) {
+                if (!ref || (ref->mode & R3_BYTE)) {
                         if (b[1].relocated || b[2].relocated)
                                 fail(p->name, "split transfer relocation");
                         b->target = (b[1].value << 8) | b[2].value;
                         continue;
                 }
+                if (p->owner)
+                        continue;       /* preserve both original instruction streams */
                 a = destination(ref);
                 if (ref->symbol && !(ref->symbol->s_type & S_DEF))
                         continue;
@@ -377,6 +396,50 @@ project(struct c51_plan *p)
         }
 }
 
+/* The shorter definition has its own entry symbol and calling convention.
+ * Resolve its address before making decisions about calls to it. */
+static void
+place_suffix(struct c51_plan *p)
+{
+        struct c51_plan *owner = p->owner;
+        struct area *a = p->area;
+        a_uint start;
+
+        if (owner->size <= p->size ||
+            owner->area->a_function->window != a->a_function->window)
+                fail(p->name, "expected a shorter function in the same CODE window");
+        start = owner->area->a_addr + (owner->size - p->size);
+        if (a->a_bset && a->a_addr != start)
+                fail(p->name, "base disagrees with shared suffix");
+        if (a->a_function->limit && start + p->size > a->a_function->limit)
+                fail(p->name, "shared suffix exceeds its assigned CODE interval");
+        a->a_addr = start;
+        a->a_bset = 1;
+}
+
+/* Compare instruction boundaries and relocation expressions, including
+ * byte selection and addends. Unrelocated bytes alone are ambiguous. */
+static void
+check_suffix(struct c51_plan *p)
+{
+        struct c51_plan *owner = p->owner;
+        struct octet *body = owner->code + (owner->size - p->size);
+        a_uint i;
+
+        if (!body->length)
+                fail(p->name, "suffix starts inside an instruction");
+        for (i = 0; i < p->size; ++i) {
+                struct octet *a = &p->code[i], *b = &body[i];
+                struct reference *x = a->ref, *y = b->ref;
+                if (a->value != b->value || a->length != b->length ||
+                    a->relocated != b->relocated || (x == NULL) != (y == NULL))
+                        fail(p->name, "suffix instructions differ");
+                if (x && (x->symbol != y->symbol || x->area != y->area ||
+                          x->addend != y->addend || x->mode != y->mode))
+                        fail(p->name, "suffix relocations differ");
+        }
+}
+
 void
 c51_relax_plan(void)
 {
@@ -387,12 +450,17 @@ c51_relax_plan(void)
                 fail("T", "missing relocation record");
         for (p = plans; p; p = p->next) {
                 struct area *a = p->area;
-                if (!a || !a->a_function || !a->a_bset || a->a_axp->a_axp)
+                if (!a || !a->a_function || a->a_axp->a_axp ||
+                    (!a->a_bset && (!p->owner || p->owner == p)))
                         fail(p->name, "requires one explicitly placed function area");
                 if (p->used != p->size)
                         fail(p->name, "incomplete function text");
-                decode(p);
         }
+        for (p = plans; p; p = p->next)
+                if (p->owner && p->owner != p)
+                        place_suffix(p);
+        for (p = plans; p; p = p->next)
+                decode(p);
         for (i = 0; i < NHASH; ++i) {
                 struct sym *s;
                 for (s = symhash[i]; s; s = s->s_sp)
@@ -405,9 +473,12 @@ c51_relax_plan(void)
                         fail(a->a_id, "reference to an interior address");
         }
         for (p = plans; p; p = p->next) {
+                int shared = p->owner && p->owner != p;
+                if (shared)
+                        check_suffix(p);
                 project(p);
                 if (!measure)
-                        p->area->a_axp->a_size = p->code[p->size].offset;
+                        p->area->a_axp->a_size = shared ? 0 : p->code[p->size].offset;
         }
         if (measure) {
                 fputs("C51 estimates only. No area allocation or image output.\n", stdout);
@@ -425,6 +496,12 @@ c51_relax_map(FILE *out)
         for (p = plans; p; p = p->next) {
                 a_uint i, base = p->area->a_addr, limit = p->area->a_function->limit;
                 a_uint size = p->code[p->size].offset;
+                if (p->owner) {
+                        if (p->owner != p)
+                                fprintf(out, "C51 suffix %06x %06x %s %s\n", (unsigned)base,
+                                        (unsigned)p->size, p->name, p->owner->name);
+                        continue;
+                }
                 fprintf(out, "C51 size %s %06x %u %u %06x %s\n", p->name, (unsigned)base,
                         (unsigned)p->size, (unsigned)size, (unsigned)limit,
                         !limit ? "unbounded" : base + size > limit ? "over" : "fits");
@@ -454,11 +531,13 @@ c51_relax_map(FILE *out)
 /* ASlink has already reduced byte selections and relocated operands.
  * Advance one original offset per surviving logical byte, even for the
  * third byte of a transfer that this pass is about to remove. */
-void
+int
 c51_relax_emit(struct area *a, a_uint base)
 {
         struct c51_plan *p = a->a_relax;
         int i;
+        if (p->owner)
+                return p->owner == p;   /* emit only the owner at its full width */
         if (base > p->size)
                 fail(p->name, "text address changed between passes");
         pc = a->a_addr + p->code[base].offset;
@@ -477,4 +556,5 @@ c51_relax_emit(struct area *a, a_uint base)
                 else if (b->replace)
                         rtval[i] = b->output;
         }
+        return 1;
 }
