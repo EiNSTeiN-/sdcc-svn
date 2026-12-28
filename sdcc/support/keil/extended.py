@@ -705,6 +705,38 @@ void main(void) {{ result = rotate(0x1234); }}
             raise AssertionError(msg)
 
 
+def check_forward(cwd, cc, sim):
+    """Forward three callback words, then continue in the caller."""
+    # Independent callee records the three incoming words in XDATA,
+    # destroys every active Rn, and returns to the caller's next statement.
+    order = (6, 7, 4, 5, 2, 3)
+    record = [0x90, 0x42, 0x80]
+    for i in order:
+        record.extend([0xe8+i, 0xf0, 0xa3])
+    for i in range(8):
+        record.extend([0x78+i, 0xc0+i])
+    record.append(0x22)
+    words = bytes.fromhex("7a 61 b2 e7 c4 35")
+    flags = ["-mmcs51", "--model-large", "--std-sdcc11", "--opt-code-size",
+             "--function-sections", "--Werror"]
+    for mode in ("--keil-data", "--keil-generic-pointers"):
+        for extra in ([], ["--stack-auto", "--fomit-frame-pointer"], ["--stack-auto", "--no-peep"]):
+            addr = compile_objects(cwd, cc, [*flags, mode, *extra], ("forward",))
+            data = image(cwd)
+            for name, expected, last in (("install", words, 1), ("install_named", words, 2),
+                                         ("install_reversed", words[4:]+words[2:4]+words[:2], 3),
+                                         ("install_again", words, words[1])):
+                if "--no-peep" not in extra and name in ("install", "install_named"):
+                    want = bytes.fromhex("12 23 50 90 42 86 74") + bytes([last, 0xf0, 0x22])
+                    expect(bytes(data[addr[name]+i] for i in range(len(want))), want, name + " body")
+                for bank in range(4):
+                    initial, setup = registers(bank, addr["stop"], dict(zip(order, words)))
+                    setup += ["set mem rom 0x2350 " + " ".join(map(str, record))]
+                    out, _ = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial,
+                                     ["dump /h xram 0x4280 0x4286 7"])
+                    expect(dump(out, 0x4280, 7), expected + bytes([last]), name + " arguments and continuation")
+
+
 def check_queue(cwd, cc, sim):
     """Enter both queue conventions without a matching compiler-generated caller."""
     # Return 0x5100 + R7 in DPTR and destroy all eight active registers.

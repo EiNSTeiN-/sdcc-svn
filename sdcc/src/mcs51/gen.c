@@ -13006,10 +13006,41 @@ c51PointerCast (iCode *ic)
     !IS_FUNCPTR (dest) && !IS_FUNCPTR (src) && getSize (dest) == getSize (src);
 }
 
+/* If execution continues after the call, bypass allocation only for
+   an unchanged argument list at function entry. Each incoming value
+   must die in its SEND. A later use would need the allocator's copy,
+   even if the callee preserves the incoming register. */
+static bool
+c51PassThrough (iCode *first, iCode *send, iCode *call, const int *reg)
+{
+  iCode *ic;
+  int i, inputs = 0;
+  if (!first->prev || first->prev->op != FUNCTION ||
+      !IS_VOID (operandType (IC_LEFT (call))->next) || bitVectnBitsOn (call->rMask))
+    return FALSE;
+  for (i = 0; i < C51_NREGS; i++)
+    if (reg[i] && reg[i] != i + 1)
+      return FALSE;
+  for (ic = first; ic != send; ic = ic->next)
+    {
+      if (ic->op != RECEIVE || bitVectnBitsOn (OP_USES (IC_RESULT (ic))) != 1)
+        return FALSE;
+      inputs++;
+    }
+  /* c51ForwardArgs already matched each nonconstant SEND to an input
+     of the same width. Reject added constants and omitted inputs. */
+  for (ic = send; ic != call; ic = ic->next)
+    {
+      if (c51Immediate (IC_LEFT (ic)))
+        return FALSE;
+      inputs--;
+    }
+  return inputs == 0;
+}
+
 /* A forwarding wrapper needs only the permutation from incoming to
-   outgoing ABI registers. Bypass local allocation when the entire body
-   consists of parameter receives, sends, a direct call and its return.
-   The ordinary sender installs any literals after the parallel moves. */
+   outgoing ABI registers. The ordinary sender installs any literals
+   after the parallel moves. A continuing call needs stricter checks. */
 static bool
 c51ForwardArgs (iCode *first)
 {
@@ -13048,7 +13079,8 @@ c51ForwardArgs (iCode *first)
   if (!call || call->op != CALL || !FUNC_ISKEIL (operandType (IC_LEFT (call))) || call->parmBytes)
     return FALSE;
   end = call->next;
-  if (!c51ReturnedValue (call) && (!end || end->op != LABEL || IC_LABEL (end) != returnLabel))
+  if (!c51ReturnedValue (call) && (!end || end->op != LABEL || IC_LABEL (end) != returnLabel) &&
+      !c51PassThrough (first, send, call, reg))
     return FALSE;
   c51MoveFromBank (reg);
   for (; first != send; first = first->next)

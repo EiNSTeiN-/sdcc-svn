@@ -13,7 +13,7 @@ Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com
 | Bind register arguments, results and individual calls | Enter compiled functions directly from the simulator and check cross-unit calls in all four register banks | Implemented for the register subset below |
 | Carry a zero indicator alongside a register value | Observe the active pair, carry, flags and byte order | Implemented with `__keil __carry_zero` |
 | Generate calls to C51 pointer primitives | Check slot transfers, live pointers and ordered post-add | Implemented with `--keil-helpers` |
-| Keep short register-only functions compact | Check complete entries for an accumulator read, a mask and merge, and tail calls | Implemented for the expressions below |
+| Keep short register-only functions compact | Check an accumulator read, a mask and merge, tail calls and [forwarding before further work](#forwarding-arguments-before-further-work) | Implemented for the expressions below |
 | Link a consistent runtime | Compare arithmetic, floats and memory operations against independent expectations | Covered by the runtime fixture in all six builds |
 | Place whole functions independently | Relink public and local calls, callbacks and bank bodies at different addresses | Implemented with [`--function-sections`](#independent-function-areas) and ASlink bases |
 | Qualify each firmware build | Check its layout, addresses, calling convention, linked size and observations | Per consumer |
@@ -858,6 +858,34 @@ __bit same(uint8_t a, uint8_t b) __keil { return a == b; }
 ```
 
 Byte equality can use `XRL A,Rn` and `JNZ` after placing the other operand in ACC. The register operand follows PSW. A direct `CJNE A,direct` comparison against a fixed DATA register cell would break this property in other banks. `same` sets carry on equality and clears it on inequality. The regression suite checks both outcomes and compares two words that differ in just their high or low byte.
+
+### Forwarding arguments before further work
+
+When a C51 function passes its incoming arguments straight to a second C51 function, it can leave them in the active register bank and continue after the call. For example, these three near CODE addresses arrive in R6:R7, R4:R5 and R2:R3.
+
+```c
+typedef void (*callback)(void);
+extern void remember(callback, callback, callback) __keil __keil_entry(0x2350);
+volatile __xdata __at(0x4286) uint8_t ready;
+
+void install(callback a, callback b, callback c) __keil
+{
+    remember(a, b, c);
+    ready = 1;
+}
+```
+
+With `--model-large --stack-auto --fomit-frame-pointer --opt-code-size --keil-data`, the linked body takes ten bytes. A separately placed C function can supply the address of `remember` through ordinary relocation instead of `__keil_entry`.
+
+```asm
+    lcall _remember    ; 12 23 50
+    mov   dptr,#_ready ; 90 42 86
+    mov   a,#1         ; 74 01
+    movx  @dptr,a      ; f0
+    ret                ; 22
+```
+
+The optimizer skips both sets of byte swaps, saving 18 bytes for these three words. This also works with matching named register groups. The direct call must take the complete unchanged register list at entry, return `void`, and have no live registers across it. Each argument must be used only for this call. If the caller uses `a` again, the compiler keeps the required copy. Reordered arguments, extra constants, stack parameters and `--no-peep` use the usual argument handling for continuing calls. The [test](sdcc/support/keil/forward.c) runs in each PSW bank with a callee that overwrites all eight active registers.
 
 ## C51 register helpers for typed pointers
 
