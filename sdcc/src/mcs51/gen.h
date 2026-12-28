@@ -32,6 +32,14 @@
 #define C51_NAMED_BASE 64
 #define C51_REG(lsb, byte) ((lsb) == 1 ? 1 + (byte) : (lsb) - (byte))
 
+/* A function designator is a link-time CODE address. A pointer object,
+   even one of the same width, must still be evaluated at run time. */
+static inline bool
+c51CallbackAddress (operand *op)
+{
+  return IS_TRUE_SYMOP (op) && IS_FUNC (operandType (op)) && operandSize (op) == 2;
+}
+
 enum
 {
   AOP_LIT = 1,

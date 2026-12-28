@@ -3288,7 +3288,7 @@ c51Send (set *sendSet)
   saveRegisters (setFirstItem (sendSet));
   for (sic = setFirstItem (sendSet); sic; sic = setNextItem (sendSet))
     {
-      if (c51Immediate (IC_LEFT (sic)))
+      if (c51Immediate (IC_LEFT (sic)) || (!options.nopeep && c51CallbackAddress (IC_LEFT (sic))))
         {
           constant[nconstant++] = sic;
           continue;
@@ -3299,7 +3299,7 @@ c51Send (set *sendSet)
     }
   if (!sic)
     {
-      /* Literal arguments have no source registers. Emit them after
+      /* Constants and callback addresses have no source registers. Emit them after
          parallel moves, so a constant never destroys a live argument.
          A zero byte can use CLR A followed by a register transfer. */
       c51MoveFromBank (reg);

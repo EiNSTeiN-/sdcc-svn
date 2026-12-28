@@ -13,7 +13,7 @@ Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com
 | Bind register arguments, results and individual calls | Enter compiled functions directly from the simulator and check cross-unit calls in all four register banks | Implemented for the register subset below |
 | Carry a zero indicator alongside a register value | Observe the active pair, carry, flags and byte order | Implemented with `__keil __carry_zero` |
 | Generate calls to C51 pointer primitives | Check slot transfers, live pointers and ordered post-add | Implemented with `--keil-helpers` |
-| Keep short register-only functions compact | Check an accumulator read, a mask and merge, tail calls and [forwarding before further work](#forwarding-arguments-before-further-work) | Implemented for the expressions below |
+| Keep short register-only functions compact | Check an accumulator read, a mask and merge, [callback arguments](#passing-callbacks-by-name), tail calls and [forwarding before further work](#forwarding-arguments-before-further-work) | Implemented for the expressions below |
 | Link a consistent runtime | Compare arithmetic, floats and memory operations against independent expectations | Covered by the runtime fixture in all six builds |
 | Place whole functions independently | Relink public and local calls, callbacks and bank bodies at different addresses | Implemented with [`--function-sections`](#independent-function-areas) and ASlink bases |
 | Qualify each firmware build | Check its layout, addresses, calling convention, linked size and observations | Per consumer |
@@ -781,6 +781,8 @@ C51 function 00b4ed 000006 C51F_twice sections _twice
 C51 function 00b3f6 000003 C51F_gate sections _gate
 ```
 
+The ordinary ASlink symbol table has a 32-character name column even with `-w`. For a link with long imported names, use `sdld` with `-mwxj`. Check the complete `DEF _name 0xADDRESS` records in the additional NoICE `.noi` file and the `C51 function` records in the map. Two distinct symbols can share the same printed prefix. Compare the resolved numeric address and the full name.
+
 `C51F_name` identifies a public definition. `C51L_module.name` identifies a static definition using SDCC's sanitized source filename stem. Choose distinct stems for modules that contain equally named local functions. ASlink compares area names without regard to case. Ambiguous areas fail the link. The assembler records a reference to a local target using its area index. The C symbol stays private. The object also carries a `;!C51 function` record with area, label and window number (zero for ordinary CODE, bank plus one for a switched body). ASlink provides the usual `s_` and `l_` symbols for the area start and length.
 
 With these bases the local call, tail jump and fixed three-byte gate contain the following bytes.
@@ -925,6 +927,39 @@ __bit same(uint8_t a, uint8_t b) __keil { return a == b; }
 ```
 
 Byte equality can use `XRL A,Rn` and `JNZ` after placing the other operand in ACC. The register operand follows PSW. A direct `CJNE A,direct` comparison against a fixed DATA register cell would break this property in other banks. `same` sets carry on equality and clears it on inequality. The regression suite checks both outcomes and compares two words that differ in just their high or low byte.
+
+### Passing callbacks by name
+
+Pass a near function directly or use `&function`. Both forms identify a two-byte CODE address. The linker fills in the high and low bytes of each address, and the caller loads them into the active register bank.
+
+```c
+typedef void (*callback)(void);
+extern void started(void);
+extern void service(void);
+extern void finished(void);
+extern void remember(callback, callback, callback) __keil __keil_entry(0x2350);
+
+void install_handlers(void)
+{
+    remember(started, service, finished);
+}
+```
+
+With `--model-large --stack-auto --fomit-frame-pointer --opt-code-size --keil-data`, the [example](sdcc/support/keil/forward.c) takes 15 bytes. The [test](sdcc/support/keil/extended.py) links the callbacks at 715bh, 829ch and 93adh respectively.
+
+```asm
+    mov  r2,#0x93
+    mov  r3,#0xad
+    mov  r4,#0x82
+    mov  r5,#0x9c
+    mov  r6,#0x71
+    mov  r7,#0x5b
+    ljmp _remember
+```
+
+The first parameter occupies R6:R7, the second R4:R5 and the third R2:R3. The caller needs no stack space for these arguments. If a sibling argument already uses one of those registers, the compiler moves it before loading the constant addresses. A single-use local copy or a same-width function pointer cast can retain the symbolic address. A cast does not adapt a callback's calling convention.
+
+The simulator checks the three words on entry in all four PSW banks, including a callback selected at run time and one read through a volatile XDATA slot. `--no-peep` keeps the original argument sequence.
 
 ### Forwarding arguments before further work
 

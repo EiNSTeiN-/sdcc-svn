@@ -822,7 +822,7 @@ def check_shift(cwd, cc, sim):
 
 
 def check_forward(cwd, cc, sim):
-    """Forward three callback words, then continue in the caller."""
+    """Check incoming callback words, symbolic addresses and runtime pointers."""
     # Independent callee records the three incoming words in XDATA,
     # destroys every active Rn, and returns to the caller's next statement.
     order = (6, 7, 4, 5, 2, 3)
@@ -835,9 +835,11 @@ def check_forward(cwd, cc, sim):
     words = bytes.fromhex("7a 61 b2 e7 c4 35")
     flags = ["-mmcs51", "--model-large", "--std-sdcc11", "--opt-code-size",
              "--function-sections", "--Werror"]
+    pins = ["-Wl-bC51F_started=0x715b", "-Wl-bC51F_service=0x829c",
+            "-Wl-bC51F_finished=0x93ad", "-Wl-bC51F_notify=0xa4be"]
     for mode in ("--keil-data", "--keil-generic-pointers"):
         for extra in ([], ["--stack-auto", "--fomit-frame-pointer"], ["--stack-auto", "--no-peep"]):
-            addr = compile_objects(cwd, cc, [*flags, mode, *extra], ("forward",))
+            addr = compile_objects(cwd, cc, [*flags, mode, *extra, *pins], ("forward",))
             data = image(cwd)
             for name, expected, last in (("install", words, 1), ("install_named", words, 2),
                                          ("install_reversed", words[4:]+words[2:4]+words[:2], 3),
@@ -851,6 +853,37 @@ def check_forward(cwd, cc, sim):
                     out, _ = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial,
                                      ["dump /h xram 0x4280 0x4286 7"])
                     expect(dump(out, 0x4280, 7), expected + bytes([last]), name + " arguments and continuation")
+
+            # The callee records but never invokes the supplied callbacks.
+            # Include a live register input, both branches of a shared source,
+            # and a pointer object in memory alongside the symbolic addresses.
+            handlers = bytes.fromhex("71 5b 82 9c 93 ad")
+            samples = [
+                ("install_handlers", {}, handlers),
+                ("install_addresses", {}, handlers),
+                ("install_mixed", {}, bytes.fromhex("62 19 a4 be 93 ad")),
+                ("install_runtime", {6: 0x8e, 7: 0x74}, bytes.fromhex("93 ad 8e 74 71 5b")),
+                ("install_selected", {}, bytes.fromhex("71 5b c7 83 93 ad")),
+                ("install_choice", {7: 0}, bytes.fromhex("93 ad 82 9c 93 ad")),
+                ("install_choice", {7: 1}, bytes.fromhex("71 5b 82 9c 71 5b")),
+            ]
+            for name, args, expected in samples:
+                if "--no-peep" not in extra and name in ("install_handlers", "install_addresses", "install_mixed"):
+                    # Six MOV Rn,#byte instructions and a tail jump.
+                    want = bytes(b for i in (4, 5, 2, 3, 0, 1) for b in (0x78 + order[i], expected[i]))
+                    want += bytes.fromhex("02 23 50")
+                    expect(bytes(data[addr[name]+i] for i in range(len(want))), want, name + " body")
+                for bank in range(4):
+                    initial, setup = registers(bank, addr["stop"], args)
+                    setup.append("set mem rom 0x2350 " + " ".join(map(str, record)))
+                    pointer = "0xc7 0x83" if mode == "--keil-data" else "0x83 0xc7"
+                    setup.append("set mem xram 0x4288 " + pointer)
+                    if name == "install_selected" and bank == 3:
+                        check_events(cwd, sim, addr[name], 0x2350,
+                                     [("read", 0x4288), ("read", 0x4289)], setup=setup)
+                    out, _ = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial,
+                                     ["dump /h xram 0x4280 0x4285 6"])
+                    expect(dump(out, 0x4280, 6), expected, name + " callback addresses")
 
 
 def check_queue(cwd, cc, sim):

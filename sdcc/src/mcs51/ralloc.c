@@ -3044,6 +3044,38 @@ packForPush (iCode * ic, eBBlock ** ebpp, int blockno)
   hTabDeleteItem (&iCodehTab, dic->key, dic, DELETE_ITEM, NULL);
 }
 
+/* Preserve the symbolic address through a single-use function pointer
+   copy or cast. SEND already records the destination register group.
+   Do this before allocation so the temporary needs no registers. */
+static void
+c51PackCallback (iCode *send, eBBlock *block)
+{
+  operand *tmp = IC_LEFT (send);
+  iCode *def;
+  int key;
+
+  if (!IS_ITEMP (tmp) || !IS_FUNCPTR (operandType (tmp)) || operandSize (tmp) != 2 ||
+      OP_SYMBOL (tmp)->addrtaken || isOperandVolatile (tmp, TRUE) ||
+      bitVectnBitsOn (OP_DEFS (tmp)) != 1 || bitVectnBitsOn (OP_USES (tmp)) != 1 ||
+      !bitVectBitValue (OP_USES (tmp), send->key))
+    return;
+
+  key = bitVectFirstBit (OP_DEFS (tmp));
+  for (def = send->prev; def && def->key != key; def = def->prev)
+    ;
+  if (!def || (def->op != CAST && (def->op != '=' || POINTER_SET (def))) ||
+      !isOperandEqual (IC_RESULT (def), tmp) || !c51CallbackAddress (IC_RIGHT (def)))
+    return;
+
+  bitVectUnSetBit (OP_DEFS (tmp), def->key);
+  bitVectUnSetBit (OP_USES (tmp), send->key);
+  ReplaceOpWithCheaperOp (&IC_LEFT (send), IC_RIGHT (def));
+  bitVectUnSetBit (OP_USES (IC_LEFT (send)), def->key);
+  OP_USES (IC_LEFT (send)) = bitVectSetBit (OP_USES (IC_LEFT (send)), send->key);
+  remiCodeFromeBBlock (block, def);
+  hTabDeleteItem (&iCodehTab, def->key, def, DELETE_ITEM, NULL);
+}
+
 /*-----------------------------------------------------------------*/
 /* packRegisters - does some transformations to reduce register    */
 /*                   pressure                                      */
@@ -3248,6 +3280,9 @@ packRegisters (eBBlock ** ebpp, int blockno)
           OP_SYMBOL (IC_RESULT (ic))->accuse = 1;
           continue;
         }
+
+      if (!options.nopeep && ic->op == SEND && ic->argreg >= C51_ARG_BASE)
+        c51PackCallback (ic, ebp);
 
       /* reduce for support function calls */
       if (ic->supportRtn || ic->op == '+' || ic->op == '-')
