@@ -752,6 +752,75 @@ def check_sampled(cwd, cc, sim):
                        token if later == 10 else 0x77, "decision uses second length")
 
 
+def check_shift(cwd, cc, sim):
+    """Forward an active long result to a second independent CODE entry."""
+    # Capture the count and input. Return a distinct byte in every register
+    # so reversing the order or keeping the input cannot pass this test.
+    result = bytes.fromhex("93 51 a6 7c")
+    producer = [0x88, 0x40]
+    for i, byte in enumerate(result):
+        producer.extend([0x8c+i, 0x41+i, 0x7c+i, byte])
+    producer.append(0x22)
+    helpers = ["set mem rom 0x2573 " + " ".join(map(str, producer))]
+    for pc, first in ((0x25fd, 4), (0x2660, 0)):
+        # Store via DPTR, then overwrite R4..R7 to expose a missing save.
+        store = []
+        for i in range(4):
+            store.extend([0xe8+first+i, 0xf0, 0xa3, 0x7c+i, 0xd0+i])
+        helpers.append(f"set mem rom {pc} " + " ".join(map(str, store + [0x22])))
+    (cwd / "sink.c").write_text(
+        "volatile __xdata __at(0x61fe) unsigned long capacity;\n"
+        "void stop(void) {}\nvoid main(void) { stop(); }\n")
+    flags = ["-mmcs51", "--model-large", "--stack-auto", "--fomit-frame-pointer",
+             "--std-sdcc11", "--opt-code-size", "--function-sections", "--Werror"]
+    reads = [("read", 0x6100), ("write", 0x6101), ("read", 0x6101)]
+    stores = [("write", 0x61fe+i) for i in range(4)]
+    dumps = ["dump /h iram 0x40 0x44 5", "dump /h xram 0x61fd 0x6202 6"]
+    for mode in ("--keil-data", "--keil-generic-pointers"):
+        for extra in ([], ["--no-peep"]):
+            args = [*flags, mode, *extra]
+            run(cwd, cc, *args, "-c", HERE / "shift.c")
+            run(cwd, cc, *args, "-o", "app.ihx", "sink.c", "shift.rel")
+            addr, data = symbols(cwd), image(cwd)
+            start, stop = addr["measure"], addr["stop"]
+            code = bytes(data[i] for i in range(start, addr["redirect"]))
+            direct = bytes.fromhex("12 25 73 90 61 fe 12 25 fd af 03 22")
+            expect(code.endswith(direct), not extra, "long call, destination, store and fixed result")
+            for bank in range(4):
+                initial, setup = registers(bank, stop, {7: 0x5c})
+                setup += [*helpers, "set mem iram 0x40 0 0 0 0 0",
+                          "set mem xram 0x61fd 0x32 0 0 0 0 0x75"]
+                for sample in (16, 17, 255):
+                    enabled = sample >= 17
+                    steps = [*setup, f"set mem xram 0x6100 {sample}"]
+                    events = reads + ([("read", 0x6100)] + stores if enabled else [])
+                    check_events(cwd, sim, start, stop, events, range(0x61fd, 0x6203), steps)
+                    out, regs = execute(cwd, sim, steps, start, stop, bank, initial, dumps)
+                    expect(regs[7], initial[3] if bank else int(enabled), "DATA03 to active R7")
+                    expect(dump(out, 0x40, 5), bytes([sample-17, 0, 2, 0, 0]) if enabled else bytes(5),
+                           "shift count and active long input")
+                    expect(dump(out, 0x61fd, 6), b"\x32" + (result if enabled else bytes(4)) + b"\x75",
+                           "stored long and adjacent bytes")
+                # The second sample wraps to a count of 255. A five-bit mask
+                # or reusing the first sample would pass the wrong byte.
+                out = simulate(cwd, sim, [*setup, "set mem xram 0x6100 17", f"break {stop}",
+                                          "break xram r 0x6101", f"pc {start}", "step 1000",
+                                          "set mem xram 0x6100 16", "step 1000", *dumps])
+                marker = f"Stop at 0x{stop:06x}:"
+                if marker not in out or "xram[0x6101]" not in out:
+                    raise AssertionError(out[-800:])
+                expect(dump(out.rsplit(marker, 1)[1], 0x40, 5), bytes.fromhex("ff 00 02 00 00"),
+                       "changed exponent")
+                for name in ("redirect", "reuse", "keep"):
+                    out, regs = execute(cwd, sim, setup, addr[name], stop, bank, initial, dumps)
+                    expect(dump(out, 0x40, 5), bytes.fromhex("82 12 a5 c3 67"), name + " input")
+                    expect(dump(out, 0x61fd, 6), b"\x32" + result + b"\x75", name + " store")
+                    if name == "reuse":
+                        expect(regs[4:], result, "second use of result")
+                    if name == "keep":
+                        expect(regs[7], 0x5c, "live register across both calls")
+
+
 def check_forward(cwd, cc, sim):
     """Forward three callback words, then continue in the caller."""
     # Independent callee records the three incoming words in XDATA,

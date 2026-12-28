@@ -404,6 +404,55 @@ __bit matches_saved(register volatile uint8_t first, register volatile uint8_t s
 
 The first test reads DATA 06h with `MOV A,_ready`. When it is nonzero, `MOV A,R7` reads the active register and `CJNE A,_saved_first,...` compares it with DATA 07h. If equal, the next comparison uses R5 and DATA 05h. In bank two the active bytes are 17h and 15h. In bank zero the two pairs alias. The [register tests](sdcc/support/keil/extended.py) check the gate, both mismatches, a match and the inactive banks. A routine that temporarily overwrites an active register must account for the alias before reading its fixed cell.
 
+### Passing a register result directly to another call
+
+Two library routines can share a register group. In the [long shift example](sdcc/support/keil/shift.c), the shift takes the count in active R0 and the value in R4 through R7. The store takes its destination in DPTR and the shifted value in those same four registers.
+
+```c
+extern volatile __xdata uint32_t capacity;
+extern uint32_t lshl(uint32_t value, uint8_t count)
+    __keil __keil_regs(R4567, R4567, R0) __keil_entry(0x2573);
+extern void lstxdata(volatile uint32_t __xdata *dest, uint32_t value)
+    __keil __keil_regs(VOID, DPTR, R4567) __keil_entry(0x25fd);
+
+uint8_t measure(void) __keil __keil_regs(R7)
+{
+    enabled = exponent >= 17;
+    uint8_t supported = enabled;
+    if (!(psw & 0x18u))
+        saved = supported;
+    if (supported) {
+        uint8_t count = exponent - 17u;
+        lstxdata(&capacity, lshl(0x00020000UL, count));
+    }
+    return saved;
+}
+```
+
+Here `enabled` and `exponent` are volatile XDATA bytes, `psw` is SFR d0h and `saved` is volatile DATA 03h. A second exponent sample of 16 gives a count of 255. Keep the byte argument when calling a routine that interprets all eight bits. A C shift of a 32-bit value by 32 or more has undefined behavior.
+
+The optimized large-model build emits the following sequence after the second sample. The test links `capacity` at 61feh in a separate object. Supply both CODE entries in the target image.
+
+```asm
+    add  a,#0xef
+    mov  r0,a
+    mov  r4,#0x00
+    mov  r5,#0x02
+    mov  r6,#0x00
+    mov  r7,#0x00
+    lcall _lshl
+    mov  dptr,#_capacity
+    lcall _lstxdata
+    mov  r7,_saved
+    ret
+```
+
+The last five instructions occupy 12 bytes. Forwarding saves 20 bytes of copies and exchanges here. Loading a named two-byte address into DPTR together saves three more bytes. The compiler keeps this optimization off under `--no-peep`.
+
+The result must have a single use in the next direct `void` call, with exactly the same named group of active registers. Other arguments must be immediate values such as a constant address. No unrelated registers can be live across either call. The [simulator tests](sdcc/support/keil/extended.py) also exercise a different destination group, a second use and a live caller value.
+
+In bank zero, active R3 aliases the saved byte. Both imported routines must leave it intact. Four individual C field assignments can introduce a temporary in R3 before the return. A fixed DATA declaration alone does not reserve an active register. The test checks the return in each PSW bank and changes the exponent between samples.
+
 ### Preserving active registers across queue calls
 
 The [queue example](sdcc/support/keil/queue.c) has two ways to handle a high length byte in active R4. For a byte result, the callee can preserve R4 explicitly. For a word result, the C expression supplies both bytes. The caller can then use the high byte as an ordinary part of the result.

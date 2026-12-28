@@ -3321,6 +3321,9 @@ c51Send (set *sendSet)
           if (sic->argreg >= C51_NAMED_BASE && isOperandLiteral (op) &&
               c51ArgByte (sic->argreg, 0, FALSE) == C51_DPL && AOP_SIZE (op) == 2)
             emitcode ("mov", "dptr,#0x%04x", (unsigned)operandLitValueUll (op) & 0xffff);
+          else if (!options.nopeep && sic->argreg >= C51_NAMED_BASE && AOP_TYPE (op) == AOP_IMMD &&
+                   AOP_SIZE (op) == 2 && c51ArgByte (sic->argreg, 0, FALSE) == C51_DPL)
+            loadDptrFromOperand (op, FALSE);
           else if (sic->argreg < C51_NAMED_BASE && isOperandLiteral (op) && AOP_SIZE (op) == 1 && operandLitValue (op) == 0)
             {
               emitcode ("clr", "a");
@@ -3619,6 +3622,20 @@ c51ReturnedValue (iCode *call)
   return ret;
 }
 
+/* saveRegisters excludes the result itself from the live mask. */
+static bool
+c51OnlyResultLive (iCode *call)
+{
+  bitVect *result;
+  bool onlyResult;
+  if (!bitVectnBitsOn (call->rMask))
+    return TRUE;
+  result = mcs51_rUmaskForOp (IC_RESULT (call));
+  onlyResult = bitVectEqual (call->rMask, result);
+  freeBitVect (result);
+  return onlyResult;
+}
+
 /* A wrapper with the same named result at both ends can leave it in
    place. Converting via the ordinary result registers would defeat a
    tail jump (e.g. R4:R7 -> R6:R7 -> R4:R7). Other returns share the
@@ -3633,20 +3650,15 @@ c51CanForwardResult (iCode *call, sym_link *callee)
       currFunc->stack || currFunc->xstack || IFFUNC_ISISR (caller) ||
       IFFUNC_ISCRITICAL (caller) || IFFUNC_CALLEESAVES (caller))
     return FALSE;
-  /* saveRegisters excludes the result itself from the live mask. */
-  if (bitVectnBitsOn (call->rMask))
-    {
-      bitVect *result = mcs51_rUmaskForOp (IC_RESULT (call));
-      bool onlyResult = bitVectEqual (call->rMask, result);
-      freeBitVect (result);
-      if (!onlyResult)
-        return FALSE;
-    }
+  if (!c51OnlyResultLive (call))
+    return FALSE;
   for (ic = call->prev; ic && ic->op != FUNCTION; ic = ic->prev)
     if (ic->op == RETURN)
       return FALSE;
   return TRUE;
 }
+
+static bool c51ForwardToCall (iCode *, sym_link *);
 
 /*-----------------------------------------------------------------*/
 /* genCall - generates a call statement                            */
@@ -3769,6 +3781,9 @@ genCall (iCode * ic)
       ic->next->generated = forward->generated = 1;
       assignResultGenerated = TRUE;
     }
+  else if (!options.nopeep && FUNC_ISKEIL (dtype) && currFunc && FUNC_ISKEIL (currFunc->type) &&
+           c51ForwardToCall (ic, dtype))
+    assignResultGenerated = TRUE;
   else if (FUNC_ISKEIL (dtype) && FUNC_KEIL_RESULT (dtype) &&
            keilRegisters[FUNC_KEIL_RESULT (dtype)].width == 1 &&
            keilRegisters[FUNC_KEIL_RESULT (dtype)].reg[0] == C51_ACC &&
@@ -4125,6 +4140,51 @@ resultRemat (iCode * ic)
     }
 
   return 0;
+}
+
+/* Keep a producer's named result in the active bank until the next
+   direct call consumes it in the very same group. The two calls must
+   not save or restore other live registers. The normal sender loads
+   any immediate arguments into their disjoint destinations. */
+static bool
+c51ForwardToCall (iCode *call, sym_link *callee)
+{
+  int group = FUNC_KEIL_RESULT (callee), i;
+  operand *value = IC_RESULT (call);
+  iCode *ic, *send = NULL;
+  sym_link *consumer;
+
+  if (!group || !keilRegisters[group].width || !IS_FUNC (operandType (IC_LEFT (call))) ||
+      call->parmBytes || IFFUNC_CALLEESAVES (currFunc->type) ||
+      !c51InRegisters (value) || bitVectnBitsOn (OP_USES (value)) != 1 ||
+      !c51OnlyResultLive (call))
+    return FALSE;
+  for (i = 0; i < keilRegisters[group].width; i++)
+    if (keilRegisters[group].reg[i] >= C51_ACC)
+      return FALSE;
+
+  for (ic = call->next; ic && resultRemat (ic); ic = ic->next)
+    ;
+  for (; ic && ic->op == SEND; ic = ic->next)
+    {
+      if (ic->argreg < C51_NAMED_BASE)
+        return FALSE;
+      if (isOperandEqual (IC_LEFT (ic), value))
+        {
+          if (ic->argreg != C51_NAMED_BASE + group)
+            return FALSE;
+          send = ic;
+        }
+      else if (!c51Immediate (IC_LEFT (ic)))
+        return FALSE;
+    }
+  if (!send || !ic || ic->op != CALL || ic->parmBytes || bitVectnBitsOn (ic->rMask))
+    return FALSE;
+  consumer = operandType (IC_LEFT (ic));
+  if (!IS_FUNC (consumer) || !FUNC_ISKEIL (consumer) || !IS_VOID (consumer->next))
+    return FALSE;
+  send->generated = 1;
+  return TRUE;
 }
 
 /* Before capturing SFRs, the named RECEIVE operands still denote the
