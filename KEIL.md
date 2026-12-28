@@ -529,7 +529,51 @@ _store_word:
 
 For `value == 0x42b6` and a destination at 46ffh, this writes 42h at 46ffh followed by b6h at 4700h. DPTR ends at 4700h, ACC holds b6h, parity reflects ACC and carry is set. All eight active registers, B and the remaining PSW bits survive. The standalone `--keil-generic-pointers` mode retains little-endian integers and writes R7 first.
 
-This direct sequence applies to a single byte, word or four-byte integer store and a `void` or constant `__bit` return. The two inputs may be declared in either order. The compiler checks for a frame-free body without conversions or other operations. Check additional instructions in the caller separately. The ordinary caller-save rules still apply.
+The direct sequence accepts a byte, word or four-byte integer from a matching active register group. The first byte can also come from ACC. The two inputs may be declared in either order. The compiler checks for a frame-free leaf with no intervening operations.
+
+### Two ordered XDATA stores
+
+The pointer write can be followed by an assignment to a named XDATA integer. Both values must be unmodified arguments of the destination widths. Use an ordinary external declaration and supply the address in one definition, for example `volatile __xdata __at(0x2bee) uint16_t active;`.
+
+```c
+extern volatile uint16_t __xdata active;
+
+uint8_t publish(volatile uint8_t __xdata *dest, uint8_t first, uint16_t ticks)
+    __keil __keil_regs(ACC, DPTR, ACC, R67) __preserves_regs(r4, r5, r6, r7)
+{
+    *dest = first;
+    active = ticks;
+    return (uint8_t)ticks;
+}
+
+void pair(volatile uint16_t __xdata *dest, uint16_t ticks)
+    __keil __keil_regs(VOID, DPTR, R67)
+{
+    *dest = ticks;
+    active = ticks;
+}
+```
+
+With `--keil-data`, `publish` takes ten bytes. `pair` starts with four more bytes. The first instruction common to the two routines writes the incoming ACC in `publish` or the low byte already in ACC in `pair`.
+
+```asm
+; pair starts with ee f0 a3 ef
+    mov   a,r6
+    movx  @dptr,a
+    inc   dptr
+    mov   a,r7
+; both end in f0 90 2b ee ee f0 a3 ef f0 22
+    movx  @dptr,a
+    mov   dptr,#_active
+    mov   a,r6
+    movx  @dptr,a
+    inc   dptr
+    mov   a,r7
+    movx  @dptr,a
+    ret
+```
+
+The writes through `dest` finish first, even if the destinations overlap. DPTR ends at 2befh and ACC holds the low byte. All active Rn registers survive, so the compiler can honor the declared preservation without saving them. Declare an ACC result and return the truncated input when the caller needs that byte. The equivalent `void` form produces the same stores. A constant `__bit` return also works. With little-endian integers an explicit low-byte result needs a final reload from its register. A return of `(uint8_t)active` still reads the volatile object. The [tests](sdcc/support/keil/stores.py) check the [C examples](sdcc/support/keil/stores.c), all four register banks, overlapping writes and the readback path. Callers use the declared interface.
 
 ### Byte and word returns
 

@@ -118,6 +118,7 @@ static struct
   set *sendSet;
   symbol *currentFunc;
   bool directDptrReturn;
+  bool directDptrStore;
   bool forwardedKeilResult;
 }
 _G;
@@ -4126,48 +4127,116 @@ resultRemat (iCode * ic)
   return 0;
 }
 
-/* A leaf that only writes an incoming integer through DPTR can
-   consume the actual argument registers before the normal SFR saves.
-   Keep the return and epilogue in the ordinary code generator. */
+/* Before capturing SFRs, the named RECEIVE operands still denote the
+   original registers. Only the first byte store may consume incoming A. */
+static const struct keil_registers *
+c51StoreValue (iCode *first, operand *value, sym_link *dest, bool initial)
+{
+  const struct keil_registers *group;
+  sym_link *type;
+  int i;
+
+  if (!IS_ITEMP (value))
+    return NULL;
+  type = operandType (value);
+  if ((!IS_CHAR (dest) && !IS_INT (dest)) || (!IS_CHAR (type) && !IS_INT (type)) ||
+      getSize (type) != getSize (dest))
+    return NULL;
+  while (first && first->op == RECEIVE)
+    {
+      if (isOperandEqual (IC_RESULT (first), value))
+        {
+          group = &keilRegisters[first->argreg - C51_NAMED_BASE];
+          if (group->width != getSize (type))
+            return NULL;
+          for (i = 0; i < group->width; i++)
+            if (group->reg[i] >= C51_ACC && !(initial && group->width == 1 && group->reg[i] == C51_ACC))
+              return NULL;
+          return group;
+        }
+      first = first->next;
+    }
+  return NULL;
+}
+
+static void
+c51StoreBytes (iCode *store, const struct keil_registers *group)
+{
+  int i;
+
+  genLine.lineElement.ic = store;
+  for (i = 0; i < group->width; i++)
+    {
+      int offset = options.keil_data ? group->width - i - 1 : i;
+      if (i)
+        emitcode ("inc", "dptr");
+      if (group->reg[offset] != C51_ACC)
+        emitcode ("mov", "a,r%d", group->reg[offset]);
+      emitcode ("movx", "@dptr,a");
+    }
+}
+
+/* A complete store-only leaf leaves every active Rn intact. Validate the
+   entire sequence before emitting either write. The two destinations may
+   alias, so even identical volatile stores must remain in source order. */
 static bool
 c51DptrStore (symbol *sym, iCode *first)
 {
-  sym_link *t = sym->type, *pointee, *type;
-  iCode *second, *store, *ptr, *value, *end;
-  const struct keil_registers *group;
-  int i, size;
+  sym_link *t = sym->type;
+  iCode *store, *fixed = NULL, *ptr = NULL, *end, *ic;
+  const struct keil_registers *value, *last, *result = &keilRegisters[FUNC_KEIL_RESULT (t)];
+  bool low = result->width == 1 && result->reg[0] == C51_ACC;
 
-  if (sym->stack || sym->xstack || IFFUNC_ISCRITICAL (t) || IFFUNC_ISISR (t) ||
-      IFFUNC_CALLEESAVES (t) || (FUNC_KEIL_RESULT (t) != C51_VOID && FUNC_KEIL_RESULT (t) != C51_CARRY) ||
-      !first || !(second = first->next) || second->op != RECEIVE ||
-      first->argreg < C51_NAMED_BASE || second->argreg < C51_NAMED_BASE ||
-      !IS_ITEMP (IC_RESULT (first)) || !IS_ITEMP (IC_RESULT (second)))
+  if (sym->stack || sym->xstack || FUNC_HASSTACKPARM (t) || FUNC_KEIL_HOMED (t) ||
+      IFFUNC_ISCRITICAL (t) || IFFUNC_ISISR (t) || IFFUNC_CALLEESAVES (t) ||
+      (!low && FUNC_KEIL_RESULT (t) != C51_VOID && FUNC_KEIL_RESULT (t) != C51_CARRY))
     return FALSE;
 
-  store = second->next;
-  if (!POINTER_SET (store))
+  for (store = first; store && store->op == RECEIVE; store = store->next)
+    {
+      if (store->argreg < C51_NAMED_BASE || !IS_ITEMP (IC_RESULT (store)))
+        return FALSE;
+      if (IS_FARPTR (operandType (IC_RESULT (store))) &&
+          c51ArgByte (store->argreg, 0, FALSE) == C51_DPL &&
+          c51ArgByte (store->argreg, 1, FALSE) == C51_DPH)
+        ptr = store;
+    }
+  if (!ptr || !POINTER_SET (store) || !isOperandEqual (IC_RESULT (store), IC_RESULT (ptr)))
     return FALSE;
-  ptr = isOperandEqual (IC_RESULT (store), IC_RESULT (first)) ? first : second;
-  value = ptr == first ? second : first;
-  if (!isOperandEqual (IC_RESULT (store), IC_RESULT (ptr)) ||
-      !isOperandEqual (IC_RIGHT (store), IC_RESULT (value)) ||
-      !IS_FARPTR (operandType (IC_RESULT (ptr))) ||
-      c51ArgByte (ptr->argreg, 0, FALSE) != C51_DPL || c51ArgByte (ptr->argreg, 1, FALSE) != C51_DPH)
+  value = c51StoreValue (first, IC_RIGHT (store), operandType (IC_RESULT (ptr))->next, TRUE);
+  if (!value)
     return FALSE;
 
-  pointee = operandType (IC_RESULT (ptr))->next;
-  type = operandType (IC_RESULT (value));
-  size = getSize (pointee);
-  group = &keilRegisters[value->argreg - C51_NAMED_BASE];
-  if ((!IS_CHAR (pointee) && !IS_INT (pointee)) || (!IS_CHAR (type) && !IS_INT (type)) ||
-      getSize (type) != size || group->width != size)
-    return FALSE;
-  for (i = 0; i < size; i++)
-    if (group->reg[i] >= C51_ACC)
-      return FALSE;
-
+  last = value;
   end = store->next;
-  if (FUNC_KEIL_RESULT (t) == C51_CARRY)
+  if (IS_ASSIGN_ICODE (end) && IS_TRUE_SYMOP (IC_RESULT (end)))
+    {
+      operand *dest = IC_RESULT (end);
+      symbol *object = OP_SYMBOL (dest);
+      if (!isOperandInFarSpace (dest) || isOperandInPagedSpace (dest) ||
+          IN_CODESPACE (SPEC_OCLS (object->etype)) || object->onStack || object->iaccess)
+        return FALSE;
+      last = c51StoreValue (first, IC_RIGHT (end), operandType (dest), FALSE);
+      if (!last)
+        return FALSE;
+      fixed = end;
+      end = end->next;
+    }
+
+  if (low)
+    {
+      /* Only a truncation of the argument just stored is available
+         without another read. In particular, never elide a volatile
+         readback of the destination. */
+      if (!IS_CHAR (t->next) || !IS_CAST_ICODE (end) || !IS_ITEMP (IC_RESULT (end)) ||
+          !IS_CHAR (operandType (IC_RESULT (end))) ||
+          !isOperandEqual (IC_RIGHT (end), IC_RIGHT (fixed ? fixed : store)) ||
+          !end->next || end->next->op != RETURN ||
+          !isOperandEqual (IC_LEFT (end->next), IC_RESULT (end)))
+        return FALSE;
+      end = end->next->next;
+    }
+  else if (FUNC_KEIL_RESULT (t) == C51_CARRY)
     {
       if (!end || end->op != RETURN || !IS_OP_LITERAL (IC_LEFT (end)))
         return FALSE;
@@ -4176,17 +4245,19 @@ c51DptrStore (symbol *sym, iCode *first)
   if (!end || end->op != LABEL || IC_LABEL (end) != returnLabel)
     return FALSE;
 
-  genLine.lineElement.ic = store;
-  for (i = 0; i < size; i++)
+  c51StoreBytes (store, value);
+  if (fixed)
     {
-      int offset = options.keil_data ? size - i - 1 : i;
-      if (i)
-        emitcode ("inc", "dptr");
-      emitcode ("mov", "a,r%d", group->reg[offset]);
-      emitcode ("movx", "@dptr,a");
+      genLine.lineElement.ic = fixed;
+      rtrackLoadDptrWithSym (OP_SYMBOL (IC_RESULT (fixed))->rname);
+      c51StoreBytes (fixed, last);
     }
+  if (low && !options.keil_data && last->width > 1)
+    emitcode ("mov", "a,r%d", last->reg[0]);
   genLine.lineElement.ic = first->prev;
-  first->generated = second->generated = store->generated = 1;
+  for (ic = first; ic != end; ic = ic->next)
+    if (ic->op != RETURN || low)
+      ic->generated = 1;
   return TRUE;
 }
 
@@ -4238,16 +4309,17 @@ genFunction (iCode * ic)
 
   wassertl (_G.stack.pushed == 0, "stack over/underflow");
   wassertl (_G.stack.xpushed == 0, "xstack over/underflow");
+  _G.directDptrStore = FUNC_KEIL_RESULT (ftype) && c51DptrStore (sym, ric);
   /* Save before capturing SFR inputs into free active registers. Use
      the same bank-relative lowering as a spill across a call. */
-  if (FUNC_KEIL_RESULT (ftype))
+  if (FUNC_KEIL_RESULT (ftype) && !_G.directDptrStore)
     for (int i = 0; i < 8; i++)
       if (ftype->funcAttrs.preserved_regs[i])
         pushReg (R0_IDX - i, FALSE);
 
   if (FUNC_KEIL_HOMED (ftype))
     c51HomeParameters (sym);
-  if (FUNC_KEIL_RESULT (ftype) && !c51DptrStore (sym, ric))
+  if (FUNC_KEIL_RESULT (ftype) && !_G.directDptrStore)
     c51SaveInputs ();
 
   if (IFFUNC_ISNAKED (ftype))
@@ -4964,12 +5036,14 @@ genEndFunction (iCode * ic)
         }
       else
         {
-          if (FUNC_KEIL_RESULT (ftype) && !_G.directDptrReturn && !_G.forwardedKeilResult)
-            c51TransferResult (ftype, TRUE);
-          if (FUNC_KEIL_RESULT (ftype))
-            for (int i = 7; i >= 0; i--)
-              if (ftype->funcAttrs.preserved_regs[i])
-                popReg (R0_IDX - i, FALSE);
+          if (FUNC_KEIL_RESULT (ftype) && !_G.directDptrStore)
+            {
+              if (!_G.directDptrReturn && !_G.forwardedKeilResult)
+                c51TransferResult (ftype, TRUE);
+              for (int i = 7; i >= 0; i--)
+                if (ftype->funcAttrs.preserved_regs[i])
+                  popReg (R0_IDX - i, FALSE);
+            }
           if (FUNC_CARRY_ZERO (ftype))
             {
               /* Subtract one without changing the returned registers.
