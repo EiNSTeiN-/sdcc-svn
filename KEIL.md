@@ -176,6 +176,44 @@ In `--keil-data`, the simulator observes the following XDATA transactions. The a
 
 This policy applies to compiler-generated multi-byte volatile scalar samples and assignments in the selected high-first layout. Generic pointers follow that layout in both modes. The pointer-only option keeps ordinary SDCC behavior for other scalar types. Bitfields, peripheral SFRs, library calls and the optional slot post-update below have separate access rules. A multi-byte access can still be interrupted.
 
+### Returning a volatile DATA field
+
+```c
+typedef union {
+    uint16_t word;
+    struct { uint8_t high, low; } bytes;
+} Sample;
+
+static volatile __data __at(0x68) Sample sample;
+
+uint16_t read_word(void)        { return sample.word; }
+uint16_t read_c51(void) __keil  { return sample.word; }
+```
+
+With `--keil-data` both functions read 68h once, then 69h once. The function declaration selects the result registers. The same sequences work with `--no-peep`.
+
+```asm
+_read_word:
+    mov dph,0x68    ; 85 68 83
+    mov dpl,0x69    ; 85 69 82
+    ret             ; 22
+_read_c51:
+    mov r6,0x68     ; ae 68
+    mov r7,0x69     ; af 69
+    ret             ; 22
+```
+
+The compiler keeps a complete sample for arithmetic, comparisons and casts, even when the qualifier comes from the enclosing object. For example, `(uint8_t)sample.word` observes both bytes while `sample.bytes.low` names just one. A second evaluation of `sample.word` takes a new sample. This applies to constant array indices and structure offsets too. A generic pointer field is sampled as tag, high byte, low byte in either C51 data mode.
+
+For a direct byte update with the accumulator as the mask, the optimized form can preserve A.
+
+```c
+static volatile __sfr __at(0xe0) mask;
+void combine(void) { sample.bytes.low |= mask; }
+```
+
+With `--keil-data` this emits `orl 0x69,a` and `ret` (`42 69 22`). The corresponding AND and XOR use `anl direct,a` and `xrl direct,a`. The read and store must name the identical DATA byte and the assignment result must be unused. A different destination, a live expression result or `--no-peep` keeps the general sequence. The [field tests](sdcc/support/keil/fields.c) check both return conventions, the active register bank, narrowing, repeated evaluation, carry across a byte, and accumulator masks.
+
 ### Narrowing a field
 
 ```c

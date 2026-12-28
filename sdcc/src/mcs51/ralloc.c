@@ -1992,6 +1992,25 @@ static bool isFlagVar (symbol *sym)
   return (gooduses >= baduses * 2);
 }
 
+/* Replacing a DATA load with a pseudo symbol lets each consumer
+   choose which bytes to read and when. Keep a real load for a
+   volatile high-first field, including a qualifier on its container. */
+static bool
+c51VolatileField (iCode *ic)
+{
+  operand *result = IC_RESULT (ic);
+  sym_link *type = operandType (result);
+  symbol *base;
+
+  if (!(options.keil_data || (options.keil_gptr && IS_GENPTR (type) && !IS_FUNCPTR (type))) ||
+      operandSize (result) <= 1 || IS_AGGREGATE (type) || IS_BITFIELD (getSpec (type)))
+    return FALSE;
+
+  base = ptrBaseRematSym (OP_SYMBOL (IC_LEFT (ic)));
+  return IS_VOLATILE (type) || IS_VOLATILE (operandType (IC_LEFT (ic))->next) ||
+    (base && IS_VOLATILE (base->type));
+}
+
 /*-----------------------------------------------------------------*/
 /* regTypeNum - computes the type & number of registers required   */
 /*-----------------------------------------------------------------*/
@@ -2035,10 +2054,28 @@ regTypeNum (eBBlock * ebbs)
             {
               if (ptrPseudoSymSafe (sym, ic))
                 {
-                  char *s = rematStr (OP_SYMBOL (IC_LEFT (ic)));
-                  ptrPseudoSymConvert (sym, ic, s);
-                  Safe_free (s);
-                  continue;
+                  bool sample = c51VolatileField (ic);
+                  /* With an immediate return, genDataPointerGet can load
+                     SDCC's result registers in memory order. c51SendOne
+                     already does this for a direct C51 return. */
+                  if (sample && currFunc && ic->next && ic->next->op == RETURN && IC_LEFT (ic->next) &&
+                      isOperandEqual (IC_RESULT (ic), IC_LEFT (ic->next)) &&
+                      bitVectnBitsOn (sym->uses) == 1 && getSize (sym->type) <= fReturnSizeMCS51)
+                    {
+                      if (!FUNC_ISKEIL (currFunc->type))
+                        {
+                          sym->ruonly = 1;
+                          continue;
+                        }
+                      sample = FALSE;
+                    }
+                  if (!sample)
+                    {
+                      char *s = rematStr (OP_SYMBOL (IC_LEFT (ic)));
+                      ptrPseudoSymConvert (sym, ic, s);
+                      Safe_free (s);
+                      continue;
+                    }
                 }
 
               /* if in data space or idata space then try to

@@ -69,15 +69,15 @@ def trace(cwd, simulator, addr):
     check_events(cwd, simulator, addr["before"], addr["after"], expected, {0x4302})
 
 
-def check_events(cwd, simulator, start, stop, expected, guards=(), setup=None, watch='rw'):
+def check_events(cwd, simulator, start, stop, expected, guards=(), setup=None, watch='rw', space='xram'):
     commands = list(setup) if setup else [f"break {start}", "run"]
     commands.append(f"break {stop}")
     for location in sorted({a for _, a in expected} | set(guards)):
-        commands.extend(f"break xram {k} {location}" for k in watch)
+        commands.extend(f"break {space} {k} {location}" for k in watch)
     commands.append(f"run {start}" if setup else "run")
     output = simulate(cwd, simulator, commands + ["run"] * len(expected))
     events = [(k, int(a, 16)) for k, a in re.findall(
-        r"Event .(read|write)' at xram\[0x([0-9a-f]+)\]", output)]
+        rf"Event .(read|write)' at {space}\[0x([0-9a-f]+)\]", output)]
     expect(events, expected, "volatile access order")
     if not re.search(rf"Stop at 0x0*{stop:x}: .*Breakpoint", output):
         raise AssertionError(f"Trace did not reach end marker\n{output[-500:]}")
@@ -472,7 +472,7 @@ def main():
     from extended import (check_blocks, check_block_errors, check_indirect_blocks, check_trailing,
                           check_banks, check_bank_errors, check_moves, check_named, check_named_errors,
                           check_groups, check_combined, check_slot_byte, check_queue, check_forward,
-                          check_sampled, check_shift)
+                          check_sampled, check_fields, check_shift)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
     parser.add_argument("--sim", default="s51")
@@ -522,6 +522,7 @@ def main():
         check_queue(cwd, args.cc, args.sim)
         check_forward(cwd, args.cc, args.sim)
         check_sampled(cwd, args.cc, args.sim)
+        check_fields(cwd, args.cc, args.sim)
         check_shift(cwd, args.cc, args.sim)
         check_stores(cwd, args.cc, args.sim)
         check_sections(cwd, args.cc, args.sim, args.stock)

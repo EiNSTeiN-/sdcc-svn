@@ -752,6 +752,63 @@ def check_sampled(cwd, cc, sim):
                        token if later == 10 else 0x77, "decision uses second length")
 
 
+def check_fields(cwd, cc, sim):
+    """Check actual DATA transactions independently of scalar return values."""
+    flags = ["-mmcs51", "--model-large", "--stack-auto", "--std-sdcc11", "--Werror"]
+    for extra in (["--no-peep"], ["--function-sections", "--fomit-frame-pointer"]):
+        for mode in ("--keil-data", "--keil-generic-pointers"):
+            addr = compile_objects(cwd, cc, [*flags, mode, *extra], ("fields",))
+            data = image(cwd)
+            cases = [("read_pointer", 0x57, 3)]
+            if mode == "--keil-data":
+                for name, code in [("read_word", "85 68 83 85 69 82 22"), ("read_c51", "ae 68 af 69 22")]:
+                    want = bytes.fromhex(code)
+                    expect(bytes(data[addr[name]+i] for i in range(len(want))), want, name)
+                for name, opcode, pair in [("combine", "42 69", "c7 7b"), ("clear_bits", "52 68", "02 53"),
+                                           ("toggle", "62 69", "c7 79"), ("combine_result", "", "c7 7b"),
+                                           ("copy_bits", "", "c7 ef")]:
+                    initial, setup = registers(0, addr["stop"], {})
+                    setup += ["set mem iram 0x68 0xc7 0x53", "set mem sfr 0xe0 0x2a"]
+                    out, _ = execute(cwd, sim, setup, addr[name], addr["stop"], 0, initial,
+                                     ["dump /h iram 0x68 0x69 2", "dump /h sfr 224 224 1"])
+                    expect(dump(out, 0x68, 2), bytes.fromhex(pair), name)
+                    if name == "combine_result":
+                        expect(dump(out, 128, 4)[2], 0x7b, "live assignment expression")
+                    if opcode and "--no-peep" not in extra:
+                        expect(bytes(data[addr[name]+i] for i in range(3)), bytes.fromhex(opcode+" 22"), name)
+                        expect(dump(out, 224, 1)[0], 0x2a, name+" preserves mask")
+                cases += [("read_word", 0x68, 2), ("read_c51", 0x68, 2), ("read_single", 0x6a, 2),
+                          ("read_member", 0x60, 2), ("read_element", 0x64, 2), ("read_wide", 0x53, 4),
+                          ("read_low", 0x51, 2), ("read_high", 0x51, 2), ("read_twice", 0x51, 2),
+                          ("increment", 0x51, 2)]
+            for name, start, count in cases:
+                reads = [("read", start+i) for i in range(count)]
+                events = reads * (2 if name == "read_twice" else 1)
+                if name == "increment":
+                    events += [("write", start+i) for i in range(count)]
+                for bank in (range(4) if name == "read_c51" else [0]):
+                    initial, setup = registers(bank, addr["stop"], {})
+                    setup += ["set mem iram 0x50 0x33 0x8a 0xff 0x92 0x15 0x4d 0xc2 1 0xab 0x34",
+                              "set mem iram 0x60 0x67 0x89 0x01 0x23 0x45 0x67",
+                              "set mem iram 0x68 0xc7 0x53 0x8e 0x30"]
+                    check_events(cwd, sim, addr[name], addr["stop"], events, (start-1, start+count),
+                                 setup, space="iram")
+                    out, regs = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial,
+                                        ["dump /h sfr 224 224 1", "dump /h sfr 240 240 1",
+                                         "dump /h iram 0x51 0x52 2"])
+                    result = dump(out, 128, 4)[2:] + dump(out, 240, 1) + dump(out, 224, 1)
+                    if name == "read_c51":
+                        expect(regs[6:], bytes.fromhex("c7 53"), name)
+                    elif name == "increment":
+                        expect(dump(out, 0x51, 2), bytes.fromhex("8b 00"), name)
+                    else:
+                        want = bytes.fromhex({"read_word": "53 c7", "read_single": "30 8e",
+                                              "read_member": "89 67", "read_element": "67 45",
+                                              "read_wide": "c2 4d 15 92", "read_pointer": "34 ab 01",
+                                              "read_low": "ff", "read_high": "8a", "read_twice": "00 00"}[name])
+                        expect(result[:len(want)], want, name)
+
+
 def check_shift(cwd, cc, sim):
     """Forward an active long result to a second independent CODE entry."""
     # Capture the count and input. Return a distinct byte in every register

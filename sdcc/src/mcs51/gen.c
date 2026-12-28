@@ -3234,17 +3234,23 @@ c51ResultReg (sym_link *type)
   return IS_GENPTR (type) && !IS_FUNCPTR (type) ? 1 : 7;
 }
 
+/* The one-byte SFR at E0h is the accumulator itself. */
+static bool
+c51AccumulatorSfr (operand *op)
+{
+  return IS_TRUE_SYMOP (op) && operandSize (op) == 1 &&
+    SPEC_SCLS (OP_SYM_ETYPE (op)) == S_SFR && SPEC_ABSA (OP_SYM_ETYPE (op)) &&
+    SPEC_ADDR (OP_SYM_ETYPE (op)) == 0xe0;
+}
+
 /* Transfer an ordinary return or a single argument into the active bank.
    Read memory in increasing address order, even for volatile objects. */
 static void
 c51SendOne (operand *op, int lsb)
 {
   int i, reg[8] = {0};
-  /* The one-byte SFR at E0h *is* A. Using its register encoding keeps
-     the single read, including when the declaration is volatile. */
-  if (IS_TRUE_SYMOP (op) && AOP_SIZE (op) == 1 &&
-      SPEC_SCLS (OP_SYM_ETYPE (op)) == S_SFR && SPEC_ABSA (OP_SYM_ETYPE (op)) &&
-      SPEC_ADDR (OP_SYM_ETYPE (op)) == 0xe0)
+  /* The register encoding keeps the single volatile read. */
+  if (c51AccumulatorSfr (op))
     {
       emitcode ("mov", "r%d,a", lsb);
       return;
@@ -13164,6 +13170,44 @@ c51AccumulatorOp (int op)
     }
 }
 
+/* field |= ACC, field &= ACC and field ^= ACC each have a single
+   direct instruction. Require the exact same DATA byte on both sides
+   and a discarded result, so the mask remains in A. */
+static bool
+c51DataMask (iCode *ic)
+{
+  iCode *store = ic->next;
+  operand *field = IC_LEFT (ic), *tmp = IC_RESULT (ic), *ptr;
+  symbol *loc;
+  bool match;
+
+  if (!store || !POINTER_SET (store) || store->generated || !c51AccumulatorSfr (IC_RIGHT (ic)) ||
+      !IS_ITEMP (tmp) || !isOperandEqual (tmp, IC_RIGHT (store)) || operandSize (tmp) != 1 ||
+      bitVectnBitsOn (OP_USES (tmp)) != 1 || bitVectnBitsOn (OP_DEFS (tmp)) != 1 ||
+      !IS_ITEMP (field) || operandSize (field) != 1 || bitVectnBitsOn (OP_USES (field)) != 1 ||
+      !OP_SYMBOL (field)->isspilt || !(loc = OP_SYMBOL (field)->usl.spillLoc) || !loc->psbase)
+    return FALSE;
+
+  ptr = IC_RESULT (store);
+  /* The first member can retain a pointer to the enclosing aggregate.
+     The store width comes from the value, as in genDataPointerSet. */
+  if (!IS_ITEMP (ptr) || !c51Immediate (ptr) || !IS_PTR (operandType (ptr)) ||
+      DCL_TYPE (operandType (ptr)) != POINTER || IS_BITFIELD (getSpec (operandType (ptr)->next)) ||
+      operandSize (IC_RIGHT (store)) != 1 || ptrBaseRematSym (OP_SYMBOL (ptr)) != loc->psbase)
+    return FALSE;
+
+  aopOp (ptr, store, FALSE);
+  match = AOP_TYPE (ptr) == AOP_IMMD && !AOP (ptr)->aopu.aop_immd.from_cast_remat &&
+    !strcmp (AOP (ptr)->aopu.aop_immd.aop_immd1, loc->rname);
+  if (match)
+    {
+      emitcode (c51AccumulatorOp (ic->op), "%s,a", loc->rname);
+      store->generated = 1;
+    }
+  freeAsmop (ptr, NULL, store, TRUE);
+  return match;
+}
+
 /* Small register-only expressions can use the incoming registers directly
    as sources and A as the accumulator. Avoid copying arguments into local
    scratch registers only to copy the result back out. Check the complete
@@ -13950,6 +13994,10 @@ gen51Code (iCode * lic)
          this has already been generated then
          do nothing */
       if (resultRemat (ic) || ic->generated)
+        continue;
+
+      if (options.keil_data && !options.nopeep &&
+          (ic->op == '|' || ic->op == BITWISEAND || ic->op == '^') && c51DataMask (ic))
         continue;
 
       if (ic->op == RECEIVE && currFunc && FUNC_ISKEIL (currFunc->type) &&
