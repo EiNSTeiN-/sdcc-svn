@@ -134,6 +134,8 @@ _caller::
         want = bytes.fromhex(code)
         expect(bytes(data[addr+i] for i in range(len(want))), want, "shared calls and pointers")
     expect(len(data), 13, "single emission of shared bytes")
+    for option in (selection, "-c51-relax=C51F_outer"):
+        reject("debug line addresses cannot be relaxed", "-mwxj", option, *base)
     reject("overlaps", *base, *pin)
     reject("overlaps", selection, *base, "-b", "C51F_caller=0x8422")
     reject("base disagrees", selection, *base, "-b", "C51F_inner=0x8422")

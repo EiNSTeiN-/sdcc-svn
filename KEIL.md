@@ -781,7 +781,9 @@ C51 function 00b4ed 000006 C51F_twice sections _twice
 C51 function 00b3f6 000003 C51F_gate sections _gate
 ```
 
-The ordinary ASlink symbol table has a 32-character name column even with `-w`. For a link with long imported names, use `sdld` with `-mwxj`. Check the complete `DEF _name 0xADDRESS` records in the additional NoICE `.noi` file and the `C51 function` records in the map. Two distinct symbols can share the same printed prefix. Compare the resolved numeric address and the full name.
+The ASlink map prints up to 32 characters of a symbol name, including the leading underscore, even with `-w`. For an ordinary link with long imports, use `sdld` with `-mwxj`. Check the complete `DEF _name 0xADDRESS` records in the additional NoICE `.noi` file and the `C51 function` records in the map. Require one definition with the full name and expected address. Two distinct symbols can share the same printed prefix.
+
+With `-c51-suffix` or `-c51-relax`, use `-mwx`. The linker rejects `-j` and `-y` because it cannot update debug line addresses after code moves. A check using the map alone must reject any imported name that exceeds the column width. A separate ordinary link can check a long name at its own placement, but cannot verify the final placement of the shared or shortened code.
 
 `C51F_name` identifies a public definition. `C51L_module.name` identifies a static definition using SDCC's sanitized source filename stem. Choose distinct stems for modules that contain equally named local functions. ASlink compares area names without regard to case. Ambiguous areas fail the link. The assembler records a reference to a local target using its area index. The C symbol stays private. The object also carries a `;!C51 function` record with area, label and window number (zero for ordinary CODE, bank plus one for a switched body). ASlink provides the usual `s_` and `l_` symbols for the area start and length.
 
