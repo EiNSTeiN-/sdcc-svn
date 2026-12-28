@@ -705,6 +705,53 @@ void main(void) {{ result = rotate(0x1234); }}
             raise AssertionError(msg)
 
 
+def check_sampled(cwd, cc, sim):
+    """Keep a fixed DATA sample distinct from active R6 and reload volatile parameters."""
+    slot = 0x55fe
+    flags = ["-mmcs51", "--model-large", "--stack-auto", "--fomit-frame-pointer",
+             "--std-sdcc11", "--keil-data", "--opt-code-size", "--function-sections", "--Werror"]
+    for extra in ([], ["--no-peep"]):
+        addr = compile_objects(cwd, cc, [*flags, *extra], ("sampled",))
+        for bank in range(4):
+            start, stop = addr["poll"], addr["stop"]
+            token = 0xa1 + bank
+            for size in (0, 9, 10):
+                initial, setup = registers(bank, stop, {1: 0x37, 2: 0x49, 3: 1, 4: token,
+                                                        5: size, 6: 0x61, 7: 0x25})
+                if bank:
+                    initial[6] = 0x5d
+                    setup.append("set mem iram 6 0x5d")
+                # The independent callee records active R4, then returns.
+                high = 0x5d if bank else 0x61
+                data = high*256 + 0x25
+                setup += ["set mem rom 0x2680 0x8c 0x40 0x22", "set mem iram 0x40 0x77",
+                          f"set mem xram {data} 10"]
+                reads = [slot, slot+1, slot+2] + ([data, slot+2] if size else [])
+                events = [("write", slot+i) for i in range(6)] + [("read", a) for a in reads]
+                check_events(cwd, sim, start, stop, events, [slot-1, slot+6, 0x6125, 0x5d25], setup)
+                out, _ = execute(cwd, sim, setup, start, stop, bank, initial,
+                                 ["dump /h xram 0x55fe 0x5603 6", "dump /h iram 0x40 0x40 1"])
+                expect(dump(out, slot, 6), bytes([0x61, 0x25, size, 1, 0x49, 0x37]), "argument block")
+                expect(dump(out, 0x40, 1)[0], token if size == 10 else 0x77, "active token")
+
+                # Replace the address after all six stores. After reading
+                # the new address, change the length to reverse the decision.
+                if not size:
+                    continue
+                changed = (0x5d if bank else 0x42)*256 + 0xe6
+                later = 9 if size == 10 else 10
+                out = simulate(cwd, sim, [*setup, f"break {stop}", "break xram w 0x5603",
+                                          f"break xram r {changed}", f"set mem xram {changed} 10",
+                                          f"pc {start}", "step 5000", "set mem xram 0x55fe 0x42 0xe6",
+                                          "step 5000", f"set mem xram 0x5600 {later}", "step 5000",
+                                          "dump /h iram 0x40 0x40 1"])
+                marker = f"Stop at 0x{stop:06x}:"
+                if marker not in out or "xram[0x5603]" not in out or f"xram[0x{changed:x}]" not in out:
+                    raise AssertionError(out[-1200:])
+                expect(dump(out.rsplit(marker, 1)[1], 0x40, 1)[0],
+                       token if later == 10 else 0x77, "decision uses second length")
+
+
 def check_forward(cwd, cc, sim):
     """Forward three callback words, then continue in the caller."""
     # Independent callee records the three incoming words in XDATA,

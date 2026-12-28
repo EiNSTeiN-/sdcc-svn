@@ -471,7 +471,8 @@ def main():
     from overlays import check_overlays, check_overlay_errors, check_ordinary
     from extended import (check_blocks, check_block_errors, check_indirect_blocks, check_trailing,
                           check_banks, check_bank_errors, check_moves, check_named, check_named_errors,
-                          check_groups, check_combined, check_slot_byte, check_queue, check_forward)
+                          check_groups, check_combined, check_slot_byte, check_queue, check_forward,
+                          check_sampled)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
     parser.add_argument("--sim", default="s51")
@@ -520,6 +521,7 @@ def main():
         check_groups(cwd, args.cc, args.sim)
         check_queue(cwd, args.cc, args.sim)
         check_forward(cwd, args.cc, args.sim)
+        check_sampled(cwd, args.cc, args.sim)
         check_stores(cwd, args.cc, args.sim)
         check_sections(cwd, args.cc, args.sim, args.stock)
         check_block_errors(cwd, args.cc, args.stock)

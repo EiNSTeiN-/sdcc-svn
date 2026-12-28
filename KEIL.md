@@ -305,6 +305,24 @@ The [indirect call test](sdcc/support/keil/extended.py) supplies the callback in
 
 When the address is known at compile time, prefer a named [CODE entry](#code-entries-and-banks). If an existing typed function pointer folds to a constant, SDCC can emit a direct `LCALL`. It still uses the function type's block and result registers. The test checks both R7 and ACC results.
 
+### Sampling a volatile parameter block
+
+An external caller may supply a separate value in an unused register. The [poll example](sdcc/support/keil/sampled.c) samples a token in active R4 before other expressions can reuse that register. It also reads fixed DATA address 06h when the selected register bank is nonzero.
+
+```c
+static volatile __sfr __at(0xd0) psw;
+static volatile __data __at(0x06) uint8_t fixed_high;
+extern void proceed(uint8_t token) __keil __keil_regs(VOID, R4) __keil_entry(0x2680);
+void poll(volatile uint16_t address, volatile uint8_t available, uint8_t *context)
+    __keil __keil_params(__xdata, 0x55fe, 3);
+```
+
+The callee writes R6, R7, R5, R3, R2 and R1 to 55feh through 5603h, in that order. An ordinary C call supplies these six bytes. The separate token depends on the external caller. The declaration alone gives no guarantee that arbitrary expressions will leave R4 untouched.
+
+Inside `poll`, the expression `*(volatile uint8_t __idata *)(uint8_t)(bank + 4)` uses `bank = psw & 0x18`. The optimized large-model build reads the token with `MOV A,@R1` and saves it in R6. It reads the staged address high byte first. Bank zero uses that sampled high byte. Other banks select `MOV R3,06h` for the high byte and retain the sampled low byte. Each evaluation of `available` reads 5600h. The first can return early. The second follows a volatile payload read. On success the optimized code ends with `MOV A,R6`, `MOV R4,A`, `LJMP _proceed`.
+
+The simulator changes the address after the sixth store and changes the length after the payload read. It checks both outcomes in all four PSW banks with peephole optimization enabled and disabled.
+
 ### Named register groups
 
 Use `__keil_regs(result, first, second, third)` when a helper has its own register convention. Omit groups for arguments that are absent. The layout applies to declarations, definitions and function pointer types. For example, the same C call can reach a library routine or a bound CODE entry.
