@@ -44,7 +44,7 @@ Checked items have executable tests in this branch. Unchecked items remain open.
 
 - [ ] **6. Place and link a complete firmware image.** Combine startup code, vectors, bank entries, runtime routines, application code and data in a reproducible link. Check placement, bank capacity, page-local calls and agreement on calling conventions across object files. Report unresolved imports, collisions and overflows.
 
-  [Independent function areas](#independent-function-areas) let an external placement tool supply addresses and size limits directly to ASlink. Automatic packing, page relaxation and complete image ownership remain open.
+  [Independent function areas](#independent-function-areas) let an external placement tool supply addresses and size limits directly to ASlink. [Link-time relaxation](#link-time-relaxation) can shorten calls and jumps in selected areas. Automatic packing and complete image ownership remain open.
 
   **Done when** a clean build produces a bootable test image and a map accounting for every required region without patching functions into an existing image. Boot it in a simulator and compare initialization, interrupts, cross-bank callbacks and ordered memory accesses against independent expectations. Repeat the layout and behavior checks for each target firmware.
 
@@ -676,7 +676,43 @@ The callback table contains `99 d4 b4 ed` with `--keil-data` and `d4 99 ed b4` w
 
 For functions already executing in a selected bank, supply the 16-bit CPU addresses in that window. An external image builder owns the translation to physical flash offsets. For an explicit `__keil_bank(2)` definition, keep the public switching gate in `C51GATES` and place the body at a linear address such as `-Wl-bC51F_leaf=0x2b4ed:0x2b53e` with the [bank configuration](#code-entries-and-banks). The gate calls CPU address b4edh. The bank test executes two bodies at that same CPU address on different chips and checks the nested return.
 
-This option preserves complete functions and the chosen transfer widths. Constants, startup code and switch gates keep their existing areas. Choose short transfers separately. Factoring repeated tails, splitting functions into pieces, selecting gaps and shortening eligible calls after placement still require separate work.
+Function areas alone preserve complete functions and the chosen transfer widths. Constants, startup code and switch gates keep their existing areas. Factoring repeated tails, splitting functions into pieces and selecting gaps still require separate work.
+
+### Link-time relaxation
+
+Keep the ordinary C call `return adjust(adjust(n));` from [sections.c](sdcc/support/keil/sections.c). Link the same object with both functions on the same page. Select only `twice` for relaxation. The public gate still occupies three bytes.
+
+```sh
+"$prefix/bin/sdcc" "$@" -Wl-bC51L_sections.adjust=0xb391:0xb397 \
+    -Wl-bC51F_gate=0xb3f6:0xb3f9 -Wl-bC51F_twice=0xb3f9:0xb3fd \
+    -Wl-c51-relax=C51F_twice -o app.ihx sections.rel
+grep -E '^C51 (size|transfer)' app.map
+```
+
+```asm
+; b3f6  02 b3 f9   gate
+    ljmp  _twice
+; b3f9  71 91      twice
+    acall _adjust
+; b3fb  61 91
+    ajmp  _adjust
+```
+
+The two long instructions originally occupied six bytes. At 99d4h `adjust` would be out of range, so the same four-byte limit would fail. Give the function six bytes at that placement. The [simulator tests](sdcc/support/keil/relax.py) check both placements, callback tables in both byte orders and the gate.
+
+Repeat `-c51-relax=AREA` in an ASlink command file for each body allowed to shrink. Give each selected function an explicit `-b` base. Leave fixed-width entry jumps and other externally addressed code out of that list. ASlink examines word relocations on `LCALL` and `LJMP` before allocating CODE. It uses the PC after the prospective two-byte instruction, including earlier contractions, and checks the bank. It recalculates local branch displacements and local long targets. Calls to unplaced areas and literal instruction operands stay long. An absolute address supplied with `-g` must be numeric. The caller is responsible for selecting the correct bank for an external CPU address. Relaxation never inserts a bank switch.
+
+Use XH3 input and contiguous, instruction-only functions with a single public entry or a private label. Use ordinary long transfers in the selected inputs. Existing short absolute transfers, computed jumps, PC-relative tables, nonlocal relative branches, exported interior labels and external references into a selected body are unsupported. Keep inline data, fixed interior addresses and hand-counted instruction offsets out of selected functions. Debug output is unsupported and the linker suppresses relocated listings (`-u`) because the original byte columns no longer match. Use the map and linked bytes.
+
+To measure a candidate layout that may overflow, use `sdld -nf candidate.lk` with `-c51-measure`, the same selections, bases and imports, then the input object and `-e`. Omit image, map, memory summary and listing options. This prints estimates on standard output and stops before allocation. It cannot prove that areas are disjoint or that the link is valid. A real link checks the contracted sizes, exclusive limits and collisions as usual.
+
+```text
+C51 size C51F_twice 00b3f9 6 4 00b3fd fits
+C51 transfer C51F_twice 00b3f9 00b3f9 ACALL 00b391 C51L_sections.adjust same-page
+C51 transfer C51F_twice 00b3fc 00b3fb AJMP 00b391 C51L_sections.adjust same-page
+```
+
+Both the estimate and a normal link map give the hexadecimal base, decimal original and final lengths, hexadecimal exclusive limit (zero when absent), and fit for each selection. Each transfer row gives the old and new sites, final instruction, destination, symbol or area, and reason. An unresolved placement is shown as `------`. The ordinary `C51 function` rows in a real map contain the allocated lengths.
 
 ### Page-local calls
 

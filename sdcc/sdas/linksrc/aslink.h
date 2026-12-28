@@ -636,6 +636,12 @@ struct  bank
 #define B_FSFX  0004            /* File suffix specified */
 #define B_MAP   0010            /* Mapped Bank Flag */
 
+struct c51_function {
+        char *label;
+        unsigned window;       /* zero for ordinary CODE, bank + 1 for a body */
+        a_uint limit;          /* optional exclusive end of a caller-supplied slot */
+};
+
 /*
  *      A structure area is created for each 'unique' data/code
  *      area definition found as the REL files are read.  The
@@ -660,6 +666,7 @@ struct  area
         a_uint  a_addr;         /* Beginning address of area */
         a_uint  a_size;         /* Total size of the area */
         int     a_bset;         /* Area base address set */
+        struct c51_plan *a_relax; /* opt-in MCS-51 instruction relaxation */
         struct c51_function *a_function; /* MCS-51 per-function CODE area */
 /* sdld specific */
         a_uint  a_unaloc;       /* Total number of unallocated bytes, for error reporting */
@@ -1212,6 +1219,15 @@ extern  VOID            setbank(void);
 extern  VOID            module(void);
 extern  VOID            newhead(void);
 extern  VOID            newmode(void);
+
+/* lkc51relax.c */
+extern  int             c51_relaxing;
+extern  int             c51_relax_option(char *line);
+extern  VOID            c51_relax_init(void);
+extern  VOID            c51_relax_record(int kind);
+extern  VOID            c51_relax_plan(void);
+extern  VOID            c51_relax_map(FILE *out);
+extern  VOID            c51_relax_emit(struct area *area, a_uint base);
 
 /* lkc51ovr.c */
 extern  int             c51_overlays;

@@ -6,6 +6,7 @@ import shutil
 from check import HERE, dump, expect, run, simulate, symbols
 from extended import BANKS, check_banks, image
 from overlays import check_overlays
+from relax import check_c_relax, check_relax
 
 
 def check_pages(cwd, tools):
@@ -113,6 +114,8 @@ def check_sections(cwd, cc, sim, stock):
                                          "dump /h xram 0x4210 0x4213 4"])
             expect(dump(result, 0x4210, 4), bytes([7, 9, 10, 0]), "moved callbacks and local calls")
 
+        check_c_relax(cwd, cc, sim, args, order, local)
+
     for bases, reason in [
         (["C51F_twice=0xb4ed:0xb4f2"], "does not fit"),
         (["C51F_gate=0xb3f6:0xb3f8"], "does not fit"),
@@ -148,6 +151,7 @@ def check_sections(cwd, cc, sim, stock):
         raise AssertionError(message)
 
     check_pages(cwd, tools)
+    check_relax(cwd, tools)
     check_banks(cwd, cc, sim, [*flags, "--keil-data"], scatter=True)
     for pin, reason in [("leaf=0x1b4ed", "outside its CODE window"),
                         ("outer=0x1fffe", "does not fit"),

@@ -215,6 +215,8 @@ main(int argc, char *argv[])
 
         for(i=1; i<argc; i++) {
                 ip = ib;
+                if (TARGET_IS_8051 && c51_relax_option(argv[i]))
+                        continue;
                 if(argv[i][0] == '-') {
                         j = i;
                         k = 1;
@@ -283,6 +285,9 @@ main(int argc, char *argv[])
                 }
         }
 
+        if (c51_relaxing)
+                c51_relax_init();
+
         if (linkp == NULL)
                 usage(ER_FATAL);
 
@@ -349,6 +354,10 @@ main(int argc, char *argv[])
                          * Set bank base addresses.
                          */
                         setbank();
+                        if (c51_relaxing) {
+                                setgbl();
+                                c51_relax_plan();
+                        }
                         /*
                          * Link all area addresses.
                          */
@@ -371,7 +380,8 @@ main(int argc, char *argv[])
                         /*
                          * Process global definitions.
                          */
-                        setgbl();
+                        if (!c51_relaxing)
+                                setgbl();
                         /*
                          * Check for undefined globals.
                          */
@@ -725,8 +735,11 @@ link_main()
         case 'T':
         case 'R':
         case 'P':
-                if (pass == 0)
+                if (pass == 0) {
+                        if (c51_relaxing)
+                                c51_relax_record(c);
                         break;
+                }
                 reloc(c);
                 break;
 
@@ -953,6 +966,8 @@ parse()
         int sv_type;
         char fid[NINPUT];
 
+        if (TARGET_IS_8051 && c51_relax_option(ip))
+                return 0;
         if (TARGET_IS_8051 && !strncmp(ip, "-c51-banks ", 11)) {
                 c51_config(ip + 11);
                 return 0;
@@ -1383,6 +1398,16 @@ setgbl()
                 ip = gsp->g_strp;
                 getid(id, -1);
                 if (getnb() == '=') {
+                        if (c51_relaxing) {
+                                /* Symbols used for distances must be absolute before layout. */
+                                char *end, *rest;
+                                strtoul(ip, &end, 0);
+                                rest = end + strspn(end, " \t\r\n");
+                                if (end == ip || (*rest && *rest != ';')) {
+                                        fprintf(stderr, "?ASlink-Error-C51 relaxation requires numeric -g definitions\n");
+                                        lkexit(ER_FATAL);
+                                }
+                        }
                         v = (int) expr(0);
                         sp = lkpsym(id, 0);
                         if (sp == NULL) {
@@ -1760,6 +1785,8 @@ char *usetxt_8051[] = {
         "Relocation:",
         "  -b   area base address = expression",
         "  -g   global symbol = expression",
+        "  -c51-relax=AREA  Shorten eligible MCS-51 transfers in a pinned function",
+        "  -c51-measure     Report sizes only, without allocating or emitting code",
         "Map format:",
         "  -m   Map output generated as (out)file[.map]",
         "  -w   Wide listing format for map file",

@@ -15,12 +15,6 @@ static struct interface *interfaces;
 static int c51_active;
 int c51_functions;
 
-struct c51_function {
-        char *label;
-        unsigned window;       /* zero for ordinary CODE, bank + 1 for a body */
-        a_uint limit;          /* optional exclusive end of a caller-supplied slot */
-};
-
 struct reservation {
         struct reservation *next;
         char space;
@@ -358,6 +352,7 @@ c51_map(FILE *out)
         struct binding *b;
         struct area *a;
         c51_overlay_map(out);
+        c51_relax_map(out);
         if (c51_functions)
                 fputc('\n', out);
         for (a = areap; a; a = a->a_ap)

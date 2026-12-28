@@ -669,6 +669,8 @@ relr3(void)
                         }
                 }
         }
+        if (a[aindex]->a_bap->a_relax)
+                c51_relax_emit(a[aindex]->a_bap, rtbase);
         if (uflag != 0) {
                 lkulist(1);
         }
