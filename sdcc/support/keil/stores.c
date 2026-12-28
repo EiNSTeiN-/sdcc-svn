@@ -32,6 +32,13 @@ uint8_t pair_low(volatile uint16_t __xdata *dest, uint16_t ticks)
     return (uint8_t)ticks;
 }
 
+uint8_t active_low(uint16_t ticks)
+    __keil __keil_regs(ACC, R67) __preserves_regs(r4, r5, r6, r7)
+{
+    active = ticks;
+    return (uint8_t)ticks;
+}
+
 uint8_t readback(volatile uint16_t __xdata *dest, uint16_t ticks)
     __keil __keil_regs(ACC, DPTR, R67) __preserves_regs(r4, r5, r6, r7)
 {

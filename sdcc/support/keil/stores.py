@@ -21,21 +21,25 @@ def check_stores(cwd, cc, sim):
         run(cwd, cc, *args, "-c", HERE / "stores.c")
         run(cwd, cc, *args, "-c", "destination.c")
         suffix = "-Wl-c51-suffix=C51F_publish:C51F_pair"
-        pins = ["-Wl-bC51F_pair=0xbb13:0xbb21", suffix] if big else []
+        pins = ["-Wl-bC51F_pair=0xbb13:0xbb21", suffix,
+                "-Wl-c51-suffix=C51F_active_low:C51F_pair"] if big else []
         run(cwd, cc, *args, *pins, "-o", "app.ihx", "destination.rel", "stores.rel")
         addr = symbols(cwd)
         data = image(cwd)
         if big:
-            expect((addr["pair"], addr["publish"]), (0xbb13, 0xbb17), "shared entry")
+            expect((addr["pair"], addr["publish"], addr["active_low"]),
+                   (0xbb13, 0xbb17, 0xbb18), "shared entries")
             rows = (cwd / "app.map").read_text().splitlines()
             expect("C51 suffix 00bb17 00000a C51F_publish C51F_pair" in rows, True, "suffix map")
+            expect("C51 suffix 00bb18 000009 C51F_active_low C51F_pair" in rows,
+                   True, "second suffix map")
             expect("C51 function 00bb17 000000 C51F_publish stores _publish" in rows,
                    True, "shared entry consumes no extra bytes")
         word = bytes.fromhex("ee f0 a3 ef f0" if big else "ef f0 a3 ee f0")
         tail = b"\x90" + active.to_bytes(2, "big") + word
-        for name in ("publish", "pair", "publish_low", "pair_low", "store_first"):
+        for name in ("publish", "pair", "publish_low", "pair_low", "active_low", "store_first"):
             pair = name.startswith("pair")
-            first = word if pair else b"\xf0"
+            first = b"" if name == "active_low" else word if pair else b"\xf0"
             last = b"" if name == "store_first" else tail
             low = name.endswith("_low")
             code = first + last + (b"\xef" if low and not big else b"") + b"\x22"
@@ -49,7 +53,7 @@ def check_stores(cwd, cc, sim):
                           f"set mem sfr 0x82 {dest & 255} {dest >> 8}",
                           "set mem sfr 0xe0 0x5a", "set mem sfr 0xf0 0x67"]
                 ticks = (0x963d).to_bytes(2, "big" if big else "little")
-                writes = [(dest, ticks if pair else b"\x5a")]
+                writes = [(dest, ticks if pair else b"\x5a")] if first else []
                 if last:
                     writes.append((active, ticks))
                 events = []
@@ -136,6 +140,9 @@ _caller::
     reject("exceeds its assigned", selection, *base, "-b", "C51F_inner=0x8421:0x8424")
     reject("does not fit", selection, "-b", "C51F_outer=0x8420:0x8424")
     reject("duplicate selection", selection, *base, "-c51-relax=C51F_outer")
+    reject("duplicate selection", selection, *base, selection)
+    reject("duplicate selection", selection, *base, "-c51-suffix=C51F_caller:C51F_inner")
+    reject("expected a shorter", selection, *base, "-c51-suffix=C51F_caller:C51F_outer")
     reject("explicitly placed", selection)
     reject("expected a shorter", "-c51-suffix=C51F_outer:C51F_inner", *pin)
     for outer, inner, error in [

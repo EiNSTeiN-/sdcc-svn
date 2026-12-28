@@ -4184,7 +4184,7 @@ c51DptrStore (symbol *sym, iCode *first)
 {
   sym_link *t = sym->type;
   iCode *store, *fixed = NULL, *ptr = NULL, *end, *ic;
-  const struct keil_registers *value, *last, *result = &keilRegisters[FUNC_KEIL_RESULT (t)];
+  const struct keil_registers *value = NULL, *last, *result = &keilRegisters[FUNC_KEIL_RESULT (t)];
   bool low = result->width == 1 && result->reg[0] == C51_ACC;
 
   if (sym->stack || sym->xstack || FUNC_HASSTACKPARM (t) || FUNC_KEIL_HOMED (t) ||
@@ -4201,14 +4201,19 @@ c51DptrStore (symbol *sym, iCode *first)
           c51ArgByte (store->argreg, 1, FALSE) == C51_DPH)
         ptr = store;
     }
-  if (!ptr || !POINTER_SET (store) || !isOperandEqual (IC_RESULT (store), IC_RESULT (ptr)))
-    return FALSE;
-  value = c51StoreValue (first, IC_RIGHT (store), operandType (IC_RESULT (ptr))->next, TRUE);
-  if (!value)
-    return FALSE;
+  /* A separate entry may start directly at the named XDATA assignment. */
+  end = store;
+  if (POINTER_SET (store))
+    {
+      if (!ptr || !isOperandEqual (IC_RESULT (store), IC_RESULT (ptr)))
+        return FALSE;
+      value = c51StoreValue (first, IC_RIGHT (store), operandType (IC_RESULT (ptr))->next, TRUE);
+      if (!value)
+        return FALSE;
+      end = store->next;
+    }
 
   last = value;
-  end = store->next;
   if (IS_ASSIGN_ICODE (end) && IS_TRUE_SYMOP (IC_RESULT (end)))
     {
       operand *dest = IC_RESULT (end);
@@ -4216,12 +4221,12 @@ c51DptrStore (symbol *sym, iCode *first)
       if (!isOperandInFarSpace (dest) || isOperandInPagedSpace (dest) ||
           IN_CODESPACE (SPEC_OCLS (object->etype)) || object->onStack || object->iaccess)
         return FALSE;
-      last = c51StoreValue (first, IC_RIGHT (end), operandType (dest), FALSE);
-      if (!last)
-        return FALSE;
+      last = c51StoreValue (first, IC_RIGHT (end), operandType (dest), !value);
       fixed = end;
       end = end->next;
     }
+  if (!last)
+    return FALSE;
 
   if (low)
     {
@@ -4245,7 +4250,8 @@ c51DptrStore (symbol *sym, iCode *first)
   if (!end || end->op != LABEL || IC_LABEL (end) != returnLabel)
     return FALSE;
 
-  c51StoreBytes (store, value);
+  if (value)
+    c51StoreBytes (store, value);
   if (fixed)
     {
       genLine.lineElement.ic = fixed;

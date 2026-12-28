@@ -43,18 +43,25 @@ fail(const char *area, const char *reason)
 }
 
 static struct c51_plan *
-select_function(const char *text, size_t len)
+select_function(const char *text, size_t len, int owner)
 {
         struct c51_plan *p;
         char *name;
         if (len <= 5 || len >= NCPS || (strncmp(text, "C51F_", 5) && strncmp(text, "C51L_", 5)))
                 fail(text, "expected a C51F_ or C51L_ area name");
+        for (p = plans; p; p = p->next)
+                if (strlen(p->name) == len && !strncmp(p->name, text, len)) {
+                        /* Several entries can end in the same owner. Each
+                         * is checked independently against the full body. */
+                        if (owner && p->owner == p)
+                                return p;
+                        fail(p->name, "duplicate selection");
+                }
         name = (char *)new(len + 1);
         memcpy(name, text, len);
-        for (p = plans; p; p = p->next)
-                if (!strcmp(p->name, name))
-                        fail(name, "duplicate selection");
         p = (struct c51_plan *)new(sizeof(*p));
+        if (owner)
+                p->owner = p;
         p->name = name;
         p->next = plans;
         plans = p;
@@ -83,11 +90,11 @@ c51_relax_option(char *line)
                 struct c51_plan *child, *parent;
                 if (!sep || memchr(sep + 1, ':', end - sep - 1))
                         fail(name, "expected -c51-suffix=ENTRY:OWNER");
-                child = select_function(name, sep - name);
-                parent = select_function(sep + 1, end - sep - 1);
-                child->owner = parent->owner = parent;
+                parent = select_function(sep + 1, end - sep - 1, 1);
+                child = select_function(name, sep - name, 0);
+                child->owner = parent;
         } else
-                select_function(name, end - name);
+                select_function(name, end - name, 0);
         return 1;
 }
 

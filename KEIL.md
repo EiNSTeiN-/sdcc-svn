@@ -575,6 +575,17 @@ With `--keil-data`, `publish` takes ten bytes. `pair` starts with four more byte
 
 The writes through `dest` finish first, even if the destinations overlap. DPTR ends at 2befh and ACC holds the low byte. All active Rn registers survive, so the compiler can honor the declared preservation without saving them. Declare an ACC result and return the truncated input when the caller needs that byte. The equivalent `void` form produces the same stores. A constant `__bit` return also works. With little-endian integers an explicit low-byte result needs a final reload from its register. A return of `(uint8_t)active` still reads the volatile object. The [tests](sdcc/support/keil/stores.py) check the [C examples](sdcc/support/keil/stores.c), all four register banks, overlapping writes and the readback path. Callers use the declared interface.
 
+An entry that only assigns the named XDATA object needs no incoming pointer. With the same definition of `active`, the following leaf starts at `mov dptr,#_active` and takes nine bytes, `90 2b ee ee f0 a3 ef f0 22`. Only 2beeh and 2befh are written. The incoming values of DPTR and ACC are immaterial.
+
+```c
+uint8_t active_low(uint16_t ticks)
+    __keil __keil_regs(ACC, R67) __preserves_regs(r4, r5, r6, r7)
+{
+    active = ticks;
+    return (uint8_t)ticks;
+}
+```
+
 ### Byte and word returns
 
 ```c
@@ -763,18 +774,21 @@ Both the estimate and a normal link map give the hexadecimal base, decimal origi
 Two public C definitions can have different argument lists and still end with the same instructions. For the [two ordered stores](#two-ordered-xdata-stores), the entire body of `publish` matches the last ten bytes of `pair`. Give the linker permission to share exactly that suffix. In a link of the [store fixture](sdcc/support/keil/stores.c) with a definition of `active` at 2beeh, use the following options.
 
 ```sh
--Wl-bC51F_pair=0xbb13:0xbb21 -Wl-c51-suffix=C51F_publish:C51F_pair
+-Wl-bC51F_pair=0xbb13:0xbb21 -Wl-c51-suffix=C51F_publish:C51F_pair \
+    -Wl-c51-suffix=C51F_active_low:C51F_pair
 ```
 
-The syntax is `-c51-suffix=ENTRY:OWNER` in an ASlink command file. Compile both with `--function-sections`. Pin the owner and leave the entry unpinned, or give the entry the exact matching base and sufficient space. The linker derives bb17h from the end of the fourteen-byte owner and the ten-byte suffix. Both symbols and both calling conventions remain available. Calls and callback tables refer to their normal C names.
+The syntax is `-c51-suffix=ENTRY:OWNER` in an ASlink command file. Compile all the definitions with `--function-sections`. Pin the owner and leave each entry unpinned, or give the entry the exact matching base and sufficient space. The linker derives bb17h from the end of the fourteen-byte owner and the ten-byte suffix. The optional second selection gives the nine-byte `active_low` entry at bb18h. Every entry keeps its own symbol and calling convention. Calls and callback tables refer to their normal C names.
 
 ```text
+C51 suffix 00bb18 000009 C51F_active_low C51F_pair
 C51 suffix 00bb17 00000a C51F_publish C51F_pair
 C51 function 00bb17 000000 C51F_publish stores _publish
 C51 function 00bb13 00000e C51F_pair stores _pair
+C51 function 00bb18 000000 C51F_active_low stores _active_low
 ```
 
-The suffix row gives the start and shared length in hexadecimal. The ordinary area length and `l_C51F_publish` are zero because only the owner allocates and emits bytes. The link requires a proper suffix in the same CODE window starting on an instruction boundary, with matching instructions and relocation expressions. Even references to different symbols currently assigned the same address fail the check. Both definitions keep their original widths. An area may participate in only one pair and cannot also be selected for relaxation. The [input restrictions](#link-time-relaxation) apply to both definitions. Other callers can still use relaxation. Without the suffix option the normal overlap check rejects overlapping placements.
+Each suffix row gives the start and shared length in hexadecimal. The ordinary area lengths of the suffixes, including `l_C51F_publish`, are zero because only the owner allocates and emits bytes. The linker checks each entry against the full owner. It requires a proper suffix in the same CODE window starting on an instruction boundary, with matching instructions and relocation expressions. Even references to different symbols currently assigned the same address fail the check. List each entry once against its final owner. A suffix cannot own another suffix. All these definitions keep their original widths and cannot also be selected for relaxation. The [input restrictions](#link-time-relaxation) apply to all definitions. Other callers can still use relaxation. Without the suffix option the normal overlap check rejects overlapping placements.
 
 ### Page-local calls
 
