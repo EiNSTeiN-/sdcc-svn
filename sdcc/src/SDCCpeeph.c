@@ -28,6 +28,7 @@
 
 static peepRule *rootRules = NULL;
 static peepRule *currRule = NULL;
+static bool usingDefaultRules;
 
 #define HTAB_SIZE 53
 
@@ -3680,6 +3681,16 @@ readFileIntoBuffer (char *fname)
   return rs;
 }
 
+/* A port may defer a group of built-in rules until it needs them.
+   A custom rule file can enable the optimizer even with --no-peep.
+   In that case only the user's rules should run. */
+void
+appendDefaultPeepRules (const char *rules)
+{
+  if (usingDefaultRules)
+    readRules (rules);
+}
+
 /*-----------------------------------------------------------------*/
 /* initPeepHole - initialises the peep hole optimizer stuff        */
 /*-----------------------------------------------------------------*/
@@ -3689,10 +3700,8 @@ initPeepHole (void)
   char *s;
 
   /* read in the default rules */
-  if (!options.nopeep)
-    {
-      readRules (port->peep.default_rules);
-    }
+  usingDefaultRules = !options.nopeep;
+  appendDefaultPeepRules (port->peep.default_rules);
 
   /* if we have any additional file read it too */
   if (options.peep_file)

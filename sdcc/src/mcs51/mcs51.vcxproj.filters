@@ -54,5 +54,8 @@
     <CustomBuild Include="peeph.def">
       <Filter>Custom Build</Filter>
     </CustomBuild>
+    <CustomBuild Include="keil-branches.def">
+      <Filter>Custom Build</Filter>
+    </CustomBuild>
   </ItemGroup>
 </Project>

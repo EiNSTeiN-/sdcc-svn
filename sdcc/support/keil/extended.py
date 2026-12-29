@@ -1033,8 +1033,9 @@ const unsigned long __code bad[] = { (unsigned long)ptr };
 
 def check_active_branches(cwd, cc, sim):
     """Measure branches across register saves and execute both sides of the range limit."""
-    flags = ["-mmcs51", "--model-large", "--stack-auto", "--std-sdcc11", "--opt-code-size",
-             "--Werror", "--data-loc", "0x30", "--keil-active-bank"]
+    base = ["-mmcs51", "--model-large", "--stack-auto", "--std-sdcc11", "--opt-code-size",
+            "--Werror", "--data-loc", "0x30"]
+    flags = [*base, "--keil-active-bank"]
     cases = [(name, n, 0, n * width) for name, width in (("near_loop", 9), ("far_loop", 10))
              for n in (0, 1, 3)]
     cases += [(name, n, 0, 10 * n) for name in ("far_countdown", "named_countdown") for n in (1, 3)]
@@ -1080,6 +1081,24 @@ def check_active_branches(cwd, cc, sim):
                     value = regs[7] if named else dump(out, 128, 4)[2]
                     expect((value, dump(out, 0x4580, 1)[0]), (result, visits),
                            f"{name}({n}) in bank {bank} with {mode} {extra}")
+
+    # --peep-file enables the matching engine even with --no-peep. Only
+    # the user's rule should run in that case. Exercise a small forward
+    # skip before, inside and after the first named entry in the module.
+    (cwd / "custom.c").write_text(
+        "volatile unsigned char hits;\n"
+        "unsigned char before(unsigned char n) { if (n) ++hits; return n; }\n"
+        "unsigned char named(unsigned char n) __keil __keil_regs(R7, R7)\n"
+        "{ if (n) ++hits; return n; }\n"
+        "unsigned char after(unsigned char n) { if (n) ++hits; return n; }\n")
+    (cwd / "user.peep").write_text("replace {\n\tnop\n\tnop\n} by {\n\tnop\n}\n")
+    for bank_flags in ([], ["--keil-active-bank"]):
+        for extra in ([], ["--no-peep"], ["--no-peep", "--peep-file", "user.peep"]):
+            run(cwd, cc, *base, *bank_flags, *extra, "-c", "custom.c")
+            asm = (cwd / "custom.asm").read_text().split("_before:", 1)[1]
+            jumps = re.findall(r"^\s*(jz|jnz|ljmp)\s+", asm, re.M)
+            expect(jumps, (["jnz", "ljmp"] if extra else ["jz"]) * 3,
+                   f"custom peepholes {bank_flags} {extra}")
 
 
 def check_reduction(cwd, cc, sim):

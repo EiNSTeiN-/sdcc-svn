@@ -55,6 +55,7 @@ extern hTab *labelHash;
 labelHashEntry *getLabelRef (const char *label, lineNode *head);
 
 void initPeepHole (void);
+void appendDefaultPeepRules (const char *);
 void peepHole (lineNode **);
 
 const char * StrStr (const char * str1, const char * str2);

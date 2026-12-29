@@ -14907,7 +14907,21 @@ gen51Code (iCode * lic)
   /* now we are ready to call the
      peep hole optimizer */
   if (!options.nopeep)
-    peepHole (&genLine.lineHead);
+    {
+      /* Parse these rules on the first active-bank function only.
+         Allocating them during startup can change the pointer-ordered
+         stack layout even in units that never use the active bank. */
+      static bool branchRulesLoaded;
+      if (!branchRulesLoaded && c51UsesActiveBank ())
+        {
+          static const char rules[] = {
+#include "keil-branches.rul"
+          };
+          appendDefaultPeepRules (rules);
+          branchRulesLoaded = true;
+        }
+      peepHole (&genLine.lineHead);
+    }
   if (c51UsesActiveBank ())
     c51ActiveBank (genLine.lineHead);
 

@@ -621,6 +621,8 @@ An 8051 relative jump measures from the end of the instruction. Its signed displ
 
 The [branch tests](sdcc/support/keil/branch.c) exercise both sides of that boundary for zero, carry and bit tests. They check return values, call counts, stack balance and inactive register banks using all three data layouts. The size calculation applies to compiler-generated instructions. Handwritten inline assembly remains responsible for its own branch spans.
 
+SDCC loads the extra branch rules when it first compiles an active-bank function. This keeps the default stack allocation order unchanged in ordinary translation units. With `--no-peep --peep-file user.peep` only the supplied rules run. For repeatable stack offsets across compiler installation paths, use [`--keil-stable-stack`](#reproducible-internal-stack-slots).
+
 ### Returning an indexed XDATA address
 
 Use `AR1` for a word or memory-specific pointer with its high byte in ACC and low byte in active R1. The same group works for an input. A generic result in `R321` includes the selector. Declare the result type and register layout on the prototype and definition, including any callback type.
