@@ -3113,6 +3113,27 @@ c51PackCallback (iCode *send, eBBlock *block)
   hTabDeleteItem (&iCodehTab, def->key, def, DELETE_ITEM, NULL);
 }
 
+/* The register allocator already knows how to recreate a symbol plus
+   a constant offset. A cast to an unsigned XDATA address word preserves
+   both bytes. Keep intervening address-space conversions out of this
+   case, since they can truncate an address or change a pointer tag. */
+static bool
+c51XdataAddressWord (iCode *ic, sym_link *from_type, sym_link *to_type)
+{
+  iCode *def;
+
+  if (!IS_FARPTR (from_type) || !IS_INT (to_type) || !IS_UNSIGNED (to_type) ||
+      getSize (to_type) != 2 || !IS_ITEMP (IC_RESULT (ic)) ||
+      isOperandVolatile (IC_RESULT (ic), TRUE))
+    return false;
+
+  def = OP_SYMBOL (IC_RIGHT (ic))->rematiCode;
+  while (def && (def->op == '+' || def->op == '-'))
+    def = OP_SYMBOL (IC_LEFT (def))->rematiCode;
+
+  return def && def->op == ADDRESS_OF && IS_FARPTR (operandType (IC_RESULT (def)));
+}
+
 /*-----------------------------------------------------------------*/
 /* packRegisters - does some transformations to reduce register    */
 /*                   pressure                                      */
@@ -3214,8 +3235,8 @@ packRegisters (eBBlock ** ebpp, int blockno)
           OP_SYMBOL (IC_RESULT (ic))->rematiCode = OP_SYMBOL (IC_RIGHT (ic))->rematiCode;
         }
 
-      /* if cast to a generic pointer & the pointer being
-         cast is remat, then we can remat this cast as well */
+      /* Carry rematerialization through pointer casts and, when
+         requested, through a cast to an XDATA address word. */
       if (ic->op == CAST &&
           IS_SYMOP (IC_RIGHT (ic)) &&
           OP_SYMBOL (IC_RIGHT (ic))->remat &&
@@ -3224,7 +3245,8 @@ packRegisters (eBBlock ** ebpp, int blockno)
         {
           sym_link *to_type = operandType (IC_LEFT (ic));
           sym_link *from_type = operandType (IC_RIGHT (ic));
-          if (IS_PTR (to_type) && IS_PTR (from_type))
+          if ((IS_PTR (to_type) && IS_PTR (from_type))
+              || (options.keil_xdata_addresses && c51XdataAddressWord (ic, from_type, to_type)))
             {
               OP_SYMBOL (IC_RESULT (ic))->remat = 1;
               OP_SYMBOL (IC_RESULT (ic))->rematiCode = ic;

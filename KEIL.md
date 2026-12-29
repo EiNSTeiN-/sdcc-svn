@@ -240,6 +240,54 @@ An explicit `(uint16_t)&bytes[0]` keeps only the address. If an existing helper 
 
 For static initializers, use a single cast of a named object address, array name or element address. SDCC can still reject nested casts and pointer arithmetic as nonconstant in that context. Keep a separate encoding for builds without `__SDCC_KEIL_GENERIC_POINTERS` if the receiving interface requires C51 bytes.
 
+### Symbolic XDATA word addresses
+
+For a function that accepts an XDATA pointer, keep the type and pass the address directly. This already works with ordinary SDCC.
+
+```c
+extern volatile __xdata Message queue[2];
+void inspect(const volatile __xdata Slot *slot);
+
+void inspect_request(void)
+{
+    inspect(&queue[1].packet);
+}
+```
+
+Some existing interfaces take a 16-bit address in an integer parameter. Use `--keil-xdata-addresses` when compiling a caller that needs this form. The [caller](sdcc/support/keil/addresses.c) knows the [record layout](sdcc/support/keil/addresses.h) and leaves placement to the [owner](sdcc/support/keil/address_owner.c).
+
+```c
+/* In the owner's translation unit */
+volatile __xdata __at(0x42fc) Message queue[2];
+
+/* In the caller's translation unit */
+extern volatile __xdata Message queue[2];
+void load_slot(uint16_t slot);
+void hold_slot(void);
+
+void select_packet(void)
+{
+    uint16_t slot = (uint16_t)&queue[1].packet;
+    load_slot(slot);
+    hold_slot();
+    load_slot(slot);
+}
+```
+
+Each message has a status byte and a three-byte packet. The second packet starts five bytes into the array. With `-mmcs51 --model-large --stack-auto --fomit-frame-pointer --std-sdcc11 --opt-code-size --keil-xdata-addresses`, the compiler emits the following instructions.
+
+```asm
+mov   dptr,#(_queue + 0x0005)
+lcall _load_slot
+lcall _hold_slot
+mov   dptr,#(_queue + 0x0005)
+ljmp  _load_slot
+```
+
+The linker sets both DPTR operands to `0x4301`. Relinking the same caller with the array at `0xfff8` gives `0xfffd`. No packet byte is read to form the address. The simulator checks both placements, a runtime subscript, unsigned wraparound, repeated volatile pointer accesses and the final read through that pointer.
+
+This option lets the register allocator recreate a known XDATA symbol plus a constant offset at each use after conversion to an unsigned 16-bit word. It requires a temporary with one definition whose own address has not been taken. Stack addresses, runtime pointer loads and conversions through other address spaces retain the usual code generation. The option leaves the calling convention, pointer tags, data order and libraries unchanged. It can be enabled for a single translation unit in any of the three layouts. Recheck code placement when adopting it.
+
 ## Word fields and callbacks
 
 ```c

@@ -563,7 +563,7 @@ def main():
                           check_sampled, check_fields, check_shift, check_pass, check_polled, check_indexed,
                           check_constants, check_byte_result, check_preserved, check_reduction,
                           check_active_branches, check_initializers, check_initializer_errors,
-                          check_literal_pointers)
+                          check_literal_pointers, check_xdata_addresses)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
     parser.add_argument("--sim", default="s51")
@@ -585,12 +585,14 @@ def main():
                     if mode == MODES[0] and peep:
                         check_ordinary(cwd, args.cc, args.sim, flags)
                     if mode == MODES[0]:
+                        check_xdata_addresses(cwd, args.cc, args.sim, flags)
                         check_initializers(cwd, args.cc, args.sim, flags)
                         check_literal_pointers(cwd, args.cc, args.sim, flags)
                         check_stack_arguments(cwd, args.cc, args.sim, flags)
                         check_pointer_stores(cwd, args.cc, args.sim, flags)
                     check_stack_arguments(cwd, args.cc, args.sim, flags, mode)
                     check_pointer_stores(cwd, args.cc, args.sim, [*flags, mode])
+                    check_xdata_addresses(cwd, args.cc, args.sim, [*flags, mode])
                     check_objects(cwd, args.cc, args.sim, flags, mode)
                     check_initializers(cwd, args.cc, args.sim, flags, mode)
                     check_literal_pointers(cwd, args.cc, args.sim, flags, mode)

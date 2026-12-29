@@ -1661,3 +1661,30 @@ __bit matches_saved(register volatile uint8_t first, register volatile uint8_t s
                 expect([result[k] for k in loc],
                        [x ^ y for x, y in zip(incoming, (0xad, 0x69, 0xfc, 0x13))][:len(loc)],
                        f"register group {name} in bank {bank}")
+
+
+def check_xdata_addresses(cwd, cc, sim, flags):
+    # Relink one caller with two ordinary owners. Cross a page in one
+    # build and exercise the very last XDATA byte in the other.
+    run(cwd, cc, *flags, "--keil-xdata-addresses", "-c", HERE / "addresses.c")
+    if "--model-large" in flags and "--stack-auto" in flags and "--no-peep" not in flags:
+        asm = (cwd / "addresses.asm").read_text().split("_select_packet:")[1].split("_probe_fields:")[0]
+        expect(asm.count("mov\tdptr,#(_queue + 0x0005)"), 2, "reload slot address after call")
+    order = "big" if "--keil-data" in flags else "little"
+    for base in (0x42fc, 0xfff8):
+        run(cwd, cc, *flags, f"-DQUEUE_BASE={base}", "-c", HERE / "address_owner.c")
+        run(cwd, cc, *flags, "-o", "app.ihx", "address_owner.rel", "addresses.rel")
+        addr = symbols(cwd)
+        expect(addr["queue"], base, "XDATA owner placement")
+        out = simulate(cwd, sim, [f"break {addr['stop']}", "step 50000",
+                                  "dump /h xram 0x5100 0x510f 16", "dump /h xram 0x5120 0x5123 4"])
+        expected = b"".join(((base + i) & 0xffff).to_bytes(2, order)
+                            for i in (5, 5, 0, 2, 7, 5 + 0x1234, 0, 7))
+        expect(dump(out, 0x5100, 16), expected, "XDATA address words")
+        expect(dump(out, 0x5120, 4), (base + 7).to_bytes(2, order) + b"\x01\xa5", "volatile cursor")
+        # Only the final dereference may touch the packet itself.
+        cursor = [(op, 0x5120 + offset) for op in ("write", "read") for offset in (0, 1)]
+        check_events(cwd, sim, addr["select_packet"], addr["stop"],
+                     [("write", 0x5122), ("read", 0x5122)] + cursor * 2 +
+                     [("read", 0x5120), ("read", 0x5121), ("read", base + 7)],
+                     range(base, base + 7))
