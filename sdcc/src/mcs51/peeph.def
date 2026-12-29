@@ -1559,7 +1559,7 @@ replace {
 } by {
 	;	Peephole 182.c	used 16 bit load of dptr
 	mov	dptr,#(((%2)<<8) + %1)
-}
+} if canCombineDptr(%1)
 
 // applies to return 0.0; in f.e. sincosf.c
 replace {
@@ -1570,7 +1570,7 @@ replace {
 	;	Peephole 182.d	used 16 bit load of dptr
 	mov	dptr,#(%1&0x00ff)
 	clr	a
-}
+} if canCombineDptr(%1)
 
 replace {
 	anl	%1,#%2

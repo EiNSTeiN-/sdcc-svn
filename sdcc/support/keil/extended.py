@@ -956,6 +956,7 @@ __pdata __at(0x12d0) Pair fields;
 __code __at(0x6afe) uint8_t lookup[4] = {1, 2, 3, 4};
 __data __at(0x61) uint8_t direct;
 __idata __at(0xb4) uint8_t internal;
+const uint8_t *echo(const uint8_t *p) { return p; }
 """)
     run(cwd, cc, *flags, mode, "-c", HERE / "constants.c")
     run(cwd, cc, *flags, mode, "-c", "locations.c")
@@ -973,8 +974,12 @@ __idata __at(0xb4) uint8_t internal;
         expect(bytes(data[addr[name]+i] for i in range(len(block))), block, name + " in CODE")
     checks = {addr["startup"]: packed([values[0], values[2]]),
               0x4400: packed([values[0]]*3 + [values[1]]*3 + [0x01ffff, 0xfe00ff, 0xc2, values[2]]),
-              0x4430: packed([values[1]]*3 + [values[0]], 3, "big")}
-    out = simulate(cwd, sim, [f"break {addr['stop']}", "step 50000"] +
+              0x4430: packed([values[1]]*3 + [values[0]] + [values[1]]*2, 3, "big"),
+              0x4442: b"\xa5"}
+    code = (cwd / "constants.asm").read_text().split("_paged_byte:", 1)[1].split("_stop:", 1)[0]
+    if "__gptrget" in code or not re.search(r"movx\s+a,@r[01]", code):
+        raise AssertionError("lost direct PDATA access\n" + code)
+    out = simulate(cwd, sim, ["set mem xram 0x12c2 0xa5", f"break {addr['stop']}", "step 50000"] +
                    [f"dump /h xram {a} {a+len(b)-1} {len(b)}" for a, b in checks.items()])
     if f"Stop at 0x{addr['stop']:06x}:" not in out:
         raise AssertionError(out[-800:])

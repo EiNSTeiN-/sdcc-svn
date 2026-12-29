@@ -83,6 +83,7 @@ typedef struct asmop
     struct
     {
       int from_cast_remat;      /* cast remat created this : immd2 field used for highest order */
+      bool zero_extend;         /* use only the low byte of a C51 PDATA symbol */
       char *aop_immd1;          /* if immediate others are implied */
       char *aop_immd2;          /* cast remat will generate this   */
     } aop_immd;

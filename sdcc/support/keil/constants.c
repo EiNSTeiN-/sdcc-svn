@@ -28,8 +28,24 @@ uint32_t __xdata startup[] = { (uint32_t)&bytes[1], (uint32_t)&fields.b };
 const uint16_t __code words[] = { (uint16_t)&bytes[1], (uint16_t)&window[1] };
 
 static volatile __xdata __at(0x4400) uint32_t seen[10];
-static generic volatile __xdata __at(0x4430) pointers[4];
+static generic volatile __xdata __at(0x4430) pointers[6];
 static volatile __xdata __at(0x4440) uint16_t input;
+static volatile __xdata __at(0x4442) uint8_t result;
+__sfr __at(0xa0) page;
+extern generic echo(generic p);
+
+/* Returning and passing this address must not restore its linker
+   page. A local dereference still fits in MOVX A,@R0 or MOVX A,@R1. */
+generic paged_address(void)
+{
+    return &window[1];
+}
+
+uint8_t paged_byte(void)
+{
+    generic p = &window[1];
+    return *p;
+}
 
 void stop(void) { for (;;) {} }
 
@@ -55,5 +71,9 @@ void main(void)
     pointers[1] = p;
     pointers[2] = &window[1];
     pointers[3] = x;
+    pointers[4] = paged_address();
+    pointers[5] = echo(&window[1]);
+    page = 0x12;
+    result = paged_byte();
     stop();
 }

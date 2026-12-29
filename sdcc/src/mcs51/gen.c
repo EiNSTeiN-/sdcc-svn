@@ -850,6 +850,9 @@ aopForRemat (symbol * sym)
   /* set immd2 field if required */
   if (aop->aopu.aop_immd.from_cast_remat)
     {
+      /* Keep the symbolic low byte available for direct access. The
+         linker's page byte is not part of a C51 one-byte pointer. */
+      aop->aopu.aop_immd.zero_extend = options.keil_gptr && DCL_TYPE (from_type) == PPOINTER;
       ptr_type = pointerTypeToGPByte (DCL_TYPE (from_type), from_name, sym->name);
       dbuf_init (&dbuf, 128);
       dbuf_tprintf (&dbuf, "#!constbyte", ptr_type);
@@ -1543,6 +1546,8 @@ aopGet (operand * oper, int offset, bool bit16, bool dname)
             {
               dbuf_printf (&dbuf, "%s", aop->aopu.aop_immd.aop_immd2);
             }
+          else if (offset == 1 && aop->aopu.aop_immd.zero_extend)
+            dbuf_append_str (&dbuf, zero);
           else if (bit16)
             {
               dbuf_printf (&dbuf, "#%s", aop->aopu.aop_immd.aop_immd1);
@@ -1881,8 +1886,8 @@ loadDptrFromOperand (operand *op, bool loadBToo)
 {
   if (AOP_TYPE (op) != AOP_STR)
     {
-      /* if this is rematerializable */
-      if (AOP_TYPE (op) == AOP_IMMD)
+      /* A one-byte relocation needs a separate zero high byte. */
+      if (AOP_TYPE (op) == AOP_IMMD && !AOP (op)->aopu.aop_immd.zero_extend)
         {
           emitcode ("mov", "dptr,%s", aopGet (op, 0, TRUE, FALSE));
           if (loadBToo)
