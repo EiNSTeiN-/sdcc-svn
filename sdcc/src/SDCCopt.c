@@ -2344,7 +2344,7 @@ optimizeOpWidth (eBBlock ** ebbs, int count)
         }
     }
 
-  /* long and long long multiplications where operands are unsigned char due to bitwise and */
+  /* Multiplications that can use the full 8 by 8 bit product. */
   for (i = 0; i < count; i++)
     for (ic = ebbs[i]->sch; ic; ic = ic->next)
       if (ic->op == '*' && IC_RESULT (ic) && IS_ITEMP (IC_RESULT (ic)))
@@ -2353,6 +2353,32 @@ optimizeOpWidth (eBBlock ** ebbs, int count)
           operand *right = IC_RIGHT (ic);
           sym_link *resulttype = operandType (IC_RESULT (ic));
 
+          /* In a named MCS-51 entry an unsigned byte index is often
+             widened explicitly to keep the product unsigned. MUL AB
+             already produces the full word. Drop just the single-use
+             widening, keeping the original unsigned result type. */
+          if (TARGET_IS_MCS51 && currFunc && FUNC_KEIL_RESULT (currFunc->type) &&
+              IS_INT (resulttype) && IS_UNSIGNED (resulttype) && getSize (resulttype) == 2 &&
+              IS_OP_LITERAL (left) && operandLitValueUll (left) <= 255 &&
+              IS_CAST_ICODE (ic->prev) && IS_ITEMP (right) && !IS_OP_VOLATILE (right) &&
+              isOperandEqual (right, IC_RESULT (ic->prev)) &&
+              bitVectnBitsOn (OP_DEFS (right)) == 1 && bitVectnBitsOn (OP_USES (right)) == 1 &&
+              IS_INT (operandType (right)) && IS_UNSIGNED (operandType (right)) && operandSize (right) == 2)
+            {
+              operand *index = IC_RIGHT (ic->prev);
+              if (IS_ITEMP (index) && !IS_OP_VOLATILE (index) && IS_CHAR (operandType (index)) &&
+                  IS_UNSIGNED (operandType (index)))
+                {
+                  value *stride = valCastLiteral (newCharLink (), operandLitValue (left), operandLitValueUll (left));
+                  attachiCodeOperand (index, &IC_LEFT (ic), ic);
+                  attachiCodeOperand (operandFromValue (stride), &IC_RIGHT (ic), ic);
+                  ic->supportRtn = 0;
+                  change++;
+                  continue;
+                }
+            }
+
+          /* A bit mask may constrain a long or long long multiplier to a byte. */
           if (!IS_INTEGRAL (resulttype) || bitsForType (resulttype) <= 16 ||
               !(IS_ITEMP (left) || IS_OP_LITERAL (left)) ||
               !(IS_ITEMP (right) || IS_OP_LITERAL (right)))

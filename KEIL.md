@@ -36,7 +36,7 @@ Checked items have executable tests in this branch. Unchecked items remain open.
 
 - [x] **4. [Extend Keil runtime and register conventions](#named-register-groups).** Describe additional helper interfaces, including inputs, results, clobbered registers, flags and observable memory accesses. Teach the compiler to select a matching library routine or fixed CODE entry from a typed C expression.
 
-  **Verified** with [separate definitions](sdcc/support/keil/named.c), [callers](sdcc/support/keil/adapters.c), [queue entries](sdcc/support/keil/queue.c), [polled status and data](#returning-a-polled-status-and-byte), a callback, a bank gate and an independent fixed entry that overwrites all eight active registers. The tests cover ACC and B:A results, both long result groups, the two pointer triples, split word registers, live values across calls, preservation of selected registers and the inactive banks.
+  **Verified** with [separate definitions](sdcc/support/keil/named.c), [callers](sdcc/support/keil/adapters.c), [queue entries](sdcc/support/keil/queue.c), [polled status and data](#returning-a-polled-status-and-byte), [indexed XDATA addresses](#returning-an-indexed-xdata-address), a callback, a bank gate and an independent fixed entry that overwrites all eight active registers. The tests cover ACC and B:A results, both long result groups, the two pointer triples, split word registers, live values across calls, preservation of selected registers and the inactive banks.
 
 - [x] **5. [Allocate memory overlays for locals and parameters](#memory-overlays).** Use the call graph to share DATA, IDATA or XDATA storage between functions whose lifetimes cannot overlap. Reserve fixed objects and account for interrupts, indirect calls, recursion and reentrancy. Keep storage separate wherever safe reuse cannot be established.
 
@@ -404,7 +404,7 @@ The MCS-51 port represents both `unsigned short` and `unsigned int` as 16-bit wo
 | --- | --- |
 | Result only | `VOID` for `void` and `CY` for `__bit` |
 | One | `R0` through `R7`, `ACC` (also `A`), `B`, `DPL`, `DPH` |
-| Two | `AB`, `BA`, `AR7` (ACC:R7), `BR7`, `DPTR` (DPH:DPL), `R01`, `R21`, `R23`, `R45`, `R47`, `R67` |
+| Two | `AB`, `BA`, `AR1` (ACC:R1), `AR7` (ACC:R7), `BR7`, `DPTR` (DPH:DPL), `R01`, `R21`, `R23`, `R45`, `R47`, `R67` |
 | Three | `R321` or `R540` for a generic pointer, selector first |
 | Four | `R0123` or `R4567` |
 
@@ -441,6 +441,58 @@ __bit matches_saved(register volatile uint8_t first, register volatile uint8_t s
 ```
 
 The first test reads DATA 06h with `MOV A,_ready`. When it is nonzero, `MOV A,R7` reads the active register and `CJNE A,_saved_first,...` compares it with DATA 07h. If equal, the next comparison uses R5 and DATA 05h. In bank two the active bytes are 17h and 15h. In bank zero the two pairs alias. The [register tests](sdcc/support/keil/extended.py) check the gate, both mismatches, a match and the inactive banks. A routine that temporarily overwrites an active register must account for the alias before reading its fixed cell.
+
+### Returning an indexed XDATA address
+
+Use `AR1` for a word or memory-specific pointer with its high byte in ACC and low byte in active R1. The same group works for an input. A generic result in `R321` includes the selector. Declare the result type and register layout on the prototype and definition, including any callback type.
+
+```c
+#include <stdint.h>
+typedef struct { uint8_t bytes[235]; } Record;
+extern volatile __xdata Record records[4];
+
+/* The caller has checked i < 4. */
+volatile Record *at_index(uint8_t i) __keil __keil_regs(R321, ACC)
+{
+    return &records[i];
+}
+
+/* The device supplies a byte index that can exceed the array bounds. */
+volatile Record __xdata *at_byte(uint8_t i) __keil __keil_regs(AR1, ACC)
+{
+    return (volatile Record __xdata *)((uint16_t)records + (uint16_t)i * sizeof(Record));
+}
+
+volatile Record *convert(uint8_t i) __keil __keil_regs(R321, ACC)
+{
+    return at_byte(i);
+}
+```
+
+Define `volatile __xdata __at(0x41fe) Record records[4];` in the storage owner. The [indexed address test](sdcc/support/keil/indexed.c) links the helpers with that [separate owner and caller](sdcc/support/keil/extended.py). Keep the integer calculation where the device can supply an out-of-range index. It wraps modulo 65536 without forming an out-of-bounds C array subscript. The resulting address still needs to be valid before a dereference.
+
+With `-mmcs51 --model-large --stack-auto --std-sdcc11 --opt-code-size --keil-data --fomit-frame-pointer --function-sections`, the two functions share this calculation. The linker supplies the low and high bytes of `_records`. The index arrives in ACC. No record bytes are read.
+
+```asm
+    mov  b,#0xeb
+    mul  ab
+    add  a,#_records
+    mov  r1,a
+    mov  a,#(_records >> 8)
+    addc a,b
+```
+
+| Function | Remaining instructions | Total bytes |
+| --- | --- | --- |
+| `at_byte` | `ret` | 12 |
+| `at_index` | `mov r2,a`, `mov r3,#0x01`, `ret` | 15 |
+| `convert` | Entire body is `lcall _at_byte`, `mov r2,a`, `mov r3,#0x01`, `ret` | 7 |
+
+For index 1 the low-byte addition carries. The resulting address is 42e9h and the generic result is `01 42 e9`. A direct same-page [short call](#link-time-relaxation) saves one more byte in `convert`. If an existing entry returns `uint16_t` in `AR1`, write `return (volatile Record __xdata *)as_word(i);` in a generic-pointer caller. The intermediate type selects XDATA. A CODE conversion selects a different tag.
+
+Both C51 pointer modes support this conversion. For an existing 32-bit packed interface, `return (uint32_t)(volatile Record __xdata *)address;` produces `0x000142e9UL` from 42e9h and `0x00010000UL` from a runtime XDATA address of zero. A generic null return remains `return 0;`. Keep a separate implementation for builds without `__SDCC_KEIL_GENERIC_POINTERS` when an external consumer expects C51 tags. Changing a function's return type from `uint32_t` to a pointer requires checking every caller, declaration and fixed entry.
+
+The short bodies require an unsigned byte in ACC, a fixed XDATA symbol, a byte-sized constant multiplier and a direct return. An explicit unsigned widening before multiplication still allows `MUL AB` to produce the entire word in named entries, including with `--no-peep`. That option disables the compact register transfers. A volatile store remains observable. The tests link with `--data-loc 0x30` to keep compiler DATA allocations above the four register banks. Signed indices and larger multipliers can call the general SDCC `__mulint` library. Its large stack-auto C implementation uses fixed bank-zero scratch registers. The tests exercise those two cases in bank zero.
 
 ### Returning a polled status and byte
 

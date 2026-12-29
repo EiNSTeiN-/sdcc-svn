@@ -430,6 +430,10 @@ def check_signatures(cwd, cc):
         "void f(int, char) __keil __keil_regs(VOID, AR7, R7);",
         "int f(void) __keil __keil_regs(AR7) __preserves_regs(r7);",
         "char f(void) __keil __keil_regs(AR7);",
+        "void f(int, char) __keil __keil_regs(VOID, AR1, ACC);",
+        "void f(int, void *) __keil __keil_regs(VOID, AR1, R321);",
+        "int f(void) __keil __keil_regs(AR1) __preserves_regs(r1);",
+        "char f(void) __keil __keil_regs(AR1);",
         "int f(void) __keil __keil_regs(R8);",
         "void *f(void) __keil __keil_regs(DPTR);",
         "char __xdata *f(void) __keil __keil_regs(R321);",
@@ -476,7 +480,7 @@ def main():
     from extended import (check_blocks, check_block_errors, check_indirect_blocks, check_trailing,
                           check_banks, check_bank_errors, check_moves, check_named, check_named_errors,
                           check_groups, check_combined, check_slot_byte, check_queue, check_forward,
-                          check_sampled, check_fields, check_shift, check_pass, check_polled)
+                          check_sampled, check_fields, check_shift, check_pass, check_polled, check_indexed)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
     parser.add_argument("--sim", default="s51")
@@ -527,6 +531,7 @@ def main():
         check_forward(cwd, args.cc, args.sim)
         check_pass(cwd, args.cc, args.sim)
         check_polled(cwd, args.cc, args.sim)
+        check_indexed(cwd, args.cc, args.sim)
         check_sampled(cwd, args.cc, args.sim)
         check_fields(cwd, args.cc, args.sim)
         check_shift(cwd, args.cc, args.sim)

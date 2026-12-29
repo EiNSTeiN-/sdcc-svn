@@ -944,6 +944,109 @@ def check_forward(cwd, cc, sim):
                     expect(dump(out, 0x4280, 6), expected, name + " callback addresses")
 
 
+def check_indexed(cwd, cc, sim):
+    """Return a relocated XDATA address, with and without its generic tag."""
+    flags = ["-mmcs51", "--model-large", "--stack-auto", "--std-sdcc11", "--opt-code-size",
+             "--fomit-frame-pointer", "--function-sections", "--data-loc", "0x30", "--Werror"]
+    client = """
+#include <stdint.h>
+typedef struct { uint8_t bytes[235]; } Record;
+volatile __xdata __at(0x41fe) Record records[4];
+__xdata __at(0xff01) uint8_t anchor;
+extern volatile Record __xdata *at_byte(uint8_t) __keil __keil_regs(AR1, ACC);
+extern uint16_t as_word(uint8_t) __keil __keil_regs(AR1, ACC);
+
+volatile Record *convert(uint8_t i) __keil __keil_regs(R321, ACC)
+{
+    return at_byte(i);
+}
+
+uint8_t *promote(uint8_t i) __keil __keil_regs(R321, ACC)
+{
+    return (uint8_t __xdata *)as_word(i);
+}
+
+const uint8_t *in_code(uint8_t i) __keil __keil_regs(R321, ACC)
+{
+    return (const uint8_t __code *)as_word(i);
+}
+
+uint32_t packed(uint16_t address)
+{
+    return (uint32_t)(volatile Record __xdata *)address;
+}
+"""
+    (cwd / "client.c").write_text(client)
+    for mode in ("--keil-data", "--keil-generic-pointers"):
+        for extra in ([], ["--no-peep"]):
+            options = [*flags, mode, *extra]
+            run(cwd, cc, *options, "-c", HERE / "indexed.c")
+            run(cwd, cc, *options, "-c", "client.c")
+            run(cwd, cc, *options, "-o", "app.ihx", "indexed.rel", "client.rel")
+            addr, data = symbols(cwd), image(cwd)
+            if not extra:
+                prefix = bytes.fromhex("75 f0 eb a4 24 fe f9 74 41 35 f0")
+                tagged = prefix + bytes.fromhex("fa 7b 01 22")
+                bodies = {"at_index": tagged, "as_pointer": tagged, "at_byte": prefix + b"\x22",
+                          "as_word": bytes.fromhex("75 f0 ff a4 24 01 f9 74 ff 35 f0 22"),
+                          "wrap": bytes.fromhex("75 f0 ff a4 24 01 f8 74 ff 35 f0 fc 7d 01 22")}
+                for caller, target in (("convert", "at_byte"), ("promote", "as_word")):
+                    bodies[caller] = b"\x12" + addr[target].to_bytes(2, "big") + bytes.fromhex("fa 7b 01 22")
+                for name, code in bodies.items():
+                    expect(bytes(data[addr[name]+i] for i in range(len(code))), code, name + " instructions")
+
+            # Ordinary SDCC callers can still use a four-byte result.
+            for address in (0, 0x42e9, 0xffff):
+                initial, setup = registers(0, addr["stop"], {})
+                setup.append(f"set mem sfr 0x82 {address & 255} {address >> 8}")
+                out, _ = execute(cwd, sim, setup, addr["packed"], addr["stop"], 0, initial,
+                                 ["dump /h sfr 224 224 1", "dump /h sfr 240 240 1"])
+                expect(dump(out, 224, 1) + dump(out, 240, 1) + dump(out, 128, 4)[2:][::-1],
+                       b"\x00\x01" + address.to_bytes(2, "big"), "packed XDATA return")
+
+            for bank in range(4):
+                # Include an address of zero with its XDATA tag, unsigned
+                # products above 32767, and valid subscripts only for at_index.
+                i = (0, 1, 140, 255)[bank]
+                for name in ("at_index", "as_pointer", "at_byte", "as_word", "wrap", "convert",
+                             "promote", "in_code", "sample", "wide", "negative"):
+                    # General support-library multiplication uses bank zero.
+                    if name in ("wide", "negative") and bank:
+                        continue
+                    n = 255 if name in ("wide", "negative") else bank if name == "at_index" else i
+                    initial, setup = registers(bank, addr["stop"], {})
+                    setup += [f"set mem sfr 0xe0 {n}", "set mem iram 0x45 0x55", "set mem sfr 0x82 0x81 0x45"]
+                    out, regs = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial,
+                                        ["dump /h sfr 224 224 1", "dump /h iram 69 69 1"])
+                    expect(dump(out, 69, 1)[0], n if name == "sample" else 0x55, name + " volatile byte")
+                    if name in ("at_byte", "at_index", "as_pointer", "convert"):
+                        word = (0x41fe + 235*n) & 0xffff
+                    else:
+                        stride = {"wide": 257, "negative": 13, "sample": 19}.get(name, 255)
+                        word = (0xff01 + stride*(-1 if name == "negative" else n)) & 0xffff
+                    if name in ("at_byte", "as_word", "sample", "wide", "negative"):
+                        loc = (1,)
+                        expect(dump(out, 224, 1)[0] << 8 | regs[1], word, name + " A:R1")
+                    else:
+                        loc = (5, 4, 0) if name == "wrap" else (3, 2, 1)
+                        expect(bytes(regs[j] for j in loc),
+                               (b"\xff" if name == "in_code" else b"\x01") + word.to_bytes(2, "big"),
+                               name + " generic pointer")
+                    if not extra and name in bodies:
+                        expect(dump(out, 128, 4)[2:], b"\x81\x45", name + " DPTR")
+                        for j in set(range(8)) - set(loc):
+                            expect(regs[j], initial[bank*8+j], name + f" R{j} survives")
+
+    # A:R7 has the same width as A:R1. Reject mismatched prototypes at link time.
+    (cwd / "client.c").write_text(client.replace("at_byte(uint8_t) __keil __keil_regs(AR1",
+                                                  "at_byte(uint8_t) __keil __keil_regs(AR7"))
+    run(cwd, cc, *flags, "--keil-data", "-c", HERE / "indexed.c")
+    run(cwd, cc, *flags, "--keil-data", "-c", "client.c")
+    msg = run(cwd, cc, *flags, "--keil-data", "-o", "app.ihx", "indexed.rel", "client.rel", reject=True)
+    if "Conflicting C51 interface for _at_byte" not in msg:
+        raise AssertionError(msg)
+
+
 def check_polled(cwd, cc, sim):
     """Poll volatile bits, then return the actual last sample and one data read."""
     flags = ["-mmcs51", "--model-large", "--stack-auto", "--std-sdcc11", "--opt-code-size",
@@ -1138,7 +1241,7 @@ def check_groups(cwd, cc, sim):
     single = {f"R{i}": [i] for i in range(8)}
     single.update({"ACC": ["a"], "B": ["b"], "DPL": ["l"], "DPH": ["h"]})
     double = {"AB": ["a", "b"], "BA": ["b", "a"], "DPTR": ["h", "l"], "BR7": ["b", 7],
-              "AR7": ["a", 7],
+              "AR1": ["a", 1], "AR7": ["a", 7],
               "R01": [0, 1], "R21": [2, 1], "R23": [2, 3], "R45": [4, 5],
               "R47": [4, 7], "R67": [6, 7]}
     groups = {**single, **double, "R0123": [0, 1, 2, 3], "R4567": [4, 5, 6, 7]}

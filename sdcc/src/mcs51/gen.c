@@ -118,7 +118,7 @@ static struct
   set *sendSet;
   symbol *currentFunc;
   bool directDptrReturn;
-  bool directDptrStore;
+  bool directKeilBody;
   bool forwardedKeilResult;
 }
 _G;
@@ -3642,6 +3642,40 @@ c51OnlyResultLive (iCode *call)
   return onlyResult;
 }
 
+/* A helper returning an XDATA pointer in A:R1 already supplies the
+   low byte of a C51 generic return. Also accept a word explicitly
+   converted through __xdata. A direct integer-to-generic cast has
+   different semantics and must go through genCast. */
+static iCode *
+c51XdataReturn (iCode *call, sym_link *callee)
+{
+  sym_link *caller = currFunc->type;
+  const struct keil_registers *src = &keilRegisters[FUNC_KEIL_RESULT (callee)];
+  const struct keil_registers *dst = &keilRegisters[FUNC_KEIL_RESULT (caller)];
+  iCode *value = call, *cast = call->next;
+
+  if (!options.keil_gptr || call->parmBytes || src->width != 2 ||
+      src->reg[0] != 1 || src->reg[1] != C51_ACC ||
+      !IS_GENPTR (caller->next) || IS_FUNCPTR (caller->next) ||
+      (dst->width && dst->reg[0] != 1) || !IS_ITEMP (IC_RESULT (call)) || IS_OP_VOLATILE (IC_RESULT (call)) ||
+      bitVectnBitsOn (OP_USES (IC_RESULT (call))) != 1 || !c51OnlyResultLive (call))
+    return NULL;
+  if (IS_INT (callee->next))
+    {
+      if (!IS_CAST_ICODE (cast) || !isOperandEqual (IC_RIGHT (cast), IC_RESULT (call)) ||
+          !IS_ITEMP (IC_RESULT (cast)) || bitVectnBitsOn (OP_USES (IC_RESULT (cast))) != 1)
+        return NULL;
+      value = cast;
+      cast = cast->next;
+    }
+  if (!IS_FARPTR (operandType (IC_RESULT (value))) || IS_OP_VOLATILE (IC_RESULT (value)) ||
+      !IS_CAST_ICODE (cast) || IS_OP_VOLATILE (IC_RESULT (cast)) ||
+      !isOperandEqual (IC_RIGHT (cast), IC_RESULT (value)) || !IS_ITEMP (IC_RESULT (cast)) ||
+      !IS_GENPTR (operandType (IC_RESULT (cast))) || IS_FUNCPTR (operandType (IC_RESULT (cast))))
+    return NULL;
+  return c51ReturnedValue (cast);
+}
+
 /* A wrapper with the same named result at both ends can leave it in
    place. Converting via the ordinary result registers would defeat a
    tail jump (e.g. R4:R7 -> R6:R7 -> R4:R7). Other returns share the
@@ -3786,6 +3820,16 @@ genCall (iCode * ic)
             c51TransferResult (dtype, FALSE);
         }
       ic->next->generated = forward->generated = 1;
+      assignResultGenerated = TRUE;
+    }
+  else if (!options.nopeep && FUNC_ISKEIL (dtype) && currFunc && FUNC_ISKEIL (currFunc->type) &&
+           (forward = c51XdataReturn (ic, dtype)))
+    {
+      iCode *next;
+      emitcode ("mov", "r2,a");
+      emitcode ("mov", "r3,#!constbyte", pointerTypeToGPByte (FPOINTER, NULL, NULL));
+      for (next = ic->next; next != forward->next; next = next->next)
+        next->generated = 1;
       assignResultGenerated = TRUE;
     }
   else if (!options.nopeep && FUNC_ISKEIL (dtype) && currFunc && FUNC_ISKEIL (currFunc->type) &&
@@ -4334,6 +4378,109 @@ c51DptrStore (symbol *sym, iCode *first)
   return TRUE;
 }
 
+static bool
+c51WordTemp (operand *op)
+{
+  return IS_ITEMP (op) && !IS_OP_VOLATILE (op) && IS_INT (operandType (op)) &&
+    IS_UNSIGNED (operandType (op)) && operandSize (op) == 2;
+}
+
+/* Return a fixed XDATA base plus an unsigned byte index times a
+   byte-sized stride. The low result register holds the low sum while
+   A takes the high byte and B still holds the high product. Match the
+   complete leaf before omitting the entry save and result shuffle. */
+static bool
+c51IndexedAddress (symbol *sym, iCode *first)
+{
+  sym_link *t = sym->type;
+  const struct keil_registers *result = &keilRegisters[FUNC_KEIL_RESULT (t)];
+  iCode *address, *base, *mul, *sum, *value, *ret, *ic;
+  operand *ptr;
+  bool word;
+
+  if (options.nopeep || !first || first->argreg < C51_NAMED_BASE ||
+      c51ArgByte (first->argreg, 0, FALSE) != C51_ACC ||
+      !IS_ITEMP (IC_RESULT (first)) || !IS_CHAR (operandType (IC_RESULT (first))) ||
+      !IS_UNSIGNED (operandType (IC_RESULT (first))) || IS_OP_VOLATILE (IC_RESULT (first)) ||
+      (result->width != 2 && result->width != 3) || result->reg[0] >= 8 ||
+      sym->stack || sym->xstack || FUNC_HASSTACKPARM (t) || FUNC_KEIL_HOMED (t) ||
+      IFFUNC_ISCRITICAL (t) || IFFUNC_ISISR (t) || IFFUNC_CALLEESAVES (t) || IFFUNC_ISNAKED (t))
+    return FALSE;
+
+  address = first->next;
+  if (!address || address->op != ADDRESS_OF || !resultRemat (address) ||
+      !IS_TRUE_SYMOP (IC_LEFT (address)) || OP_SYMBOL (IC_LEFT (address))->onStack)
+    return FALSE;
+  ptr = IC_RESULT (address);
+  if (!IS_FARPTR (operandType (ptr)) || operandSize (ptr) != 2 || !c51Immediate (ptr))
+    return FALSE;
+
+  /* A bounded array subscript uses pointer arithmetic. A raw address
+     calculation may instead rely on unsigned 16-bit wraparound. */
+  word = IS_CAST_ICODE (address->next);
+  base = word ? address->next : address;
+  if (word && (!isOperandEqual (IC_RIGHT (base), ptr) || !c51WordTemp (IC_RESULT (base))))
+    return FALSE;
+  mul = base->next;
+  if (!mul || mul->op != '*' || !isOperandEqual (IC_LEFT (mul), IC_RESULT (first)) ||
+      !IS_OP_LITERAL (IC_RIGHT (mul)) || operandLitValueUll (IC_RIGHT (mul)) > 255 ||
+      !c51WordTemp (IC_RESULT (mul)))
+    return FALSE;
+  sum = mul->next;
+  /* SDCC distinguishes unsigned short from unsigned int, even though
+     the two representations are identical here. */
+  if (word && IS_CAST_ICODE (sum) && isOperandEqual (IC_RIGHT (sum), IC_RESULT (base)) &&
+      c51WordTemp (IC_RESULT (sum)))
+    {
+      base = sum;
+      sum = sum->next;
+    }
+  if (!sum || sum->op != '+' || !isOperandEqual (IC_LEFT (sum), IC_RESULT (base)) ||
+      !isOperandEqual (IC_RIGHT (sum), IC_RESULT (mul)) || !IS_ITEMP (IC_RESULT (sum)) ||
+      (word ? !c51WordTemp (IC_RESULT (sum)) : !IS_FARPTR (operandType (IC_RESULT (sum)))))
+    return FALSE;
+  value = sum;
+  if (word && IS_ASSIGN_ICODE (value->next) && isOperandEqual (IC_RIGHT (value->next), IC_RESULT (value)) &&
+      c51WordTemp (IC_RESULT (value->next)))
+    value = value->next;
+  if (word && IS_CAST_ICODE (value->next) && isOperandEqual (IC_RIGHT (value->next), IC_RESULT (value)) &&
+      IS_ITEMP (IC_RESULT (value->next)) && IS_FARPTR (operandType (IC_RESULT (value->next))))
+    value = value->next;
+  if (result->width == 3)
+    {
+      ic = value->next;
+      if (!options.keil_gptr || !IS_FARPTR (operandType (IC_RESULT (value))) ||
+          !IS_CAST_ICODE (ic) || !isOperandEqual (IC_RIGHT (ic), IC_RESULT (value)) ||
+          !IS_ITEMP (IC_RESULT (ic)) || !IS_GENPTR (operandType (IC_RESULT (ic))) || IS_FUNCPTR (t->next))
+        return FALSE;
+      value = ic;
+    }
+  else if (!IS_FARPTR (operandType (IC_RESULT (value))) && !c51WordTemp (IC_RESULT (value)))
+    return FALSE;
+  ret = c51ReturnedValue (value);
+  if (!ret || !ret->next->next || ret->next->next->op != ENDFUNCTION)
+    return FALSE;
+
+  aopOp (ptr, address, FALSE);
+  genLine.lineElement.ic = mul;
+  emitcode ("mov", "b,#!constbyte", (unsigned)operandLitValueUll (IC_RIGHT (mul)));
+  emitcode ("mul", "ab");
+  genLine.lineElement.ic = sum;
+  emitcode ("add", "a,%s", aopGet (ptr, 0, FALSE, FALSE));
+  emitcode ("mov", "r%d,a", result->reg[0]);
+  emitcode ("mov", "a,%s", aopGet (ptr, 1, FALSE, FALSE));
+  emitcode ("addc", "a,b");
+  freeAsmop (ptr, NULL, address, TRUE);
+  if (result->reg[1] != C51_ACC)
+    emitcode ("mov", "%s,a", c51RegName[result->reg[1]]);
+  if (result->width == 3)
+    emitcode ("mov", "r%d,#!constbyte", result->reg[2], pointerTypeToGPByte (FPOINTER, NULL, NULL));
+  genLine.lineElement.ic = first->prev;
+  for (ic = first; ic != ret->next; ic = ic->next)
+    ic->generated = 1;
+  return TRUE;
+}
+
 /* The epilogue normally publishes a two-byte C51 result from R6:R7.
    If every return supplies an immediate, each path can load DPTR in
    one instruction. A mixed function needs the usual common exit. */
@@ -4382,10 +4529,12 @@ genFunction (iCode * ic)
 
   wassertl (_G.stack.pushed == 0, "stack over/underflow");
   wassertl (_G.stack.xpushed == 0, "xstack over/underflow");
-  _G.directDptrStore = FUNC_KEIL_RESULT (ftype) && c51DptrStore (sym, ric);
+  /* These complete leaves write only declared results and scratch
+     SFRs. No register bank saves or result transfers are needed. */
+  _G.directKeilBody = FUNC_KEIL_RESULT (ftype) && (c51DptrStore (sym, ric) || c51IndexedAddress (sym, ric));
   /* Save before capturing SFR inputs into free active registers. Use
      the same bank-relative lowering as a spill across a call. */
-  if (FUNC_KEIL_RESULT (ftype) && !_G.directDptrStore)
+  if (FUNC_KEIL_RESULT (ftype) && !_G.directKeilBody)
     for (int i = 0; i < 8; i++)
       if (ftype->funcAttrs.preserved_regs[i])
         pushReg (R0_IDX - i, FALSE);
@@ -4395,7 +4544,7 @@ genFunction (iCode * ic)
   /* Check the incoming register identities before saving SFRs. A stack
      adjustment can use A, so only bypass the saves for a frameless
      entry whose first call consumes the inputs in place. */
-  if (FUNC_KEIL_RESULT (ftype) && !_G.directDptrStore &&
+  if (FUNC_KEIL_RESULT (ftype) && !_G.directKeilBody &&
       (options.nopeep || !ric || sym->stack || sym->xstack || FUNC_HASSTACKPARM (ftype) ||
        FUNC_KEIL_HOMED (ftype) || IFFUNC_ISCRITICAL (ftype) || !c51ForwardArgs (ric, TRUE)))
     c51SaveInputs ();
@@ -5114,7 +5263,7 @@ genEndFunction (iCode * ic)
         }
       else
         {
-          if (FUNC_KEIL_RESULT (ftype) && !_G.directDptrStore)
+          if (FUNC_KEIL_RESULT (ftype) && !_G.directKeilBody)
             {
               if (!_G.directDptrReturn && !_G.forwardedKeilResult)
                 c51TransferResult (ftype, TRUE);
@@ -13088,7 +13237,8 @@ c51PassThrough (iCode *first, iCode *send, iCode *call, const int *reg)
   iCode *ic;
   int i, inputs = 0;
   if (!first->prev || first->prev->op != FUNCTION || !IS_FUNC (operandType (IC_LEFT (call))) ||
-      !IS_VOID (operandType (IC_LEFT (call))->next) || bitVectnBitsOn (call->rMask))
+      (IS_VOID (operandType (IC_LEFT (call))->next) ? bitVectnBitsOn (call->rMask) :
+       !c51XdataReturn (call, operandType (IC_LEFT (call)))))
     return FALSE;
   for (i = 0; i < C51_NREGS; i++)
     if (reg[i] && reg[i] != i + 1)
