@@ -172,6 +172,20 @@ The first two rows emit `02 12 31` and `00 56 78` in every layout. Each byte fie
 
 SDCC now initializes the anonymous structure as a single union member. It also accepts `{ { 2, 0x12, 0x31 } }` and groups nested designators such as `.address.high` and `.address.low` before zeroing omitted fields. Initializing a fourth field or mixing members of different alternatives still produces a diagnostic. The [descriptor fixture](sdcc/support/keil/initializers.c) checks CODE tables, initialized XDATA and DATA, and automatic variables across all six models.
 
+### Pointers to string literals
+
+Use the string expression directly when a descriptor accepts a pointer to untyped data.
+
+```c
+typedef const void *Ref;
+const __code Ref names[] = { "GE", "next" + 1, &"last"[2], 0 };
+__xdata Ref initial = "ready";
+```
+
+The compiler keeps the string in CODE and emits a relocation for its address. For example, if the linker places `"next"` at `0x42ff`, the second entry points to `"ext"` at `0x4300`. The generic pointer is `ff 43 00` with either Keil layout and `00 43 80` by default. The null entry is `00 00 00` in all three layouts. The initialized XDATA variable also receives a pointer to CODE.
+
+The [string pointer fixture](sdcc/support/keil/literals.c) checks the tag, follows each linked address and reads the string at that location. It covers generic and CODE-specific pointers, casts, a union member, and offsets into 8-, 16- and 32-bit strings.
+
 ### Arguments on the internal stack
 
 The [stack argument example](sdcc/support/keil/arguments.c) uses SDCC's ordinary register and stack convention. Both pointer parameters receive the same address expression.

@@ -1026,6 +1026,46 @@ def check_initializer_errors(cwd, cc):
             if f"error {error}:" not in out:
                 raise AssertionError(f"{context % decl} expected error {error}\n{out}")
 
+    for space in ("__xdata", "__idata"):
+        source.write_text(f'const void {space} *const __code wrong = "text";\n')
+        out = run(cwd, cc, "-mmcs51", "--std-sdcc11", "--Werror", "-c", source.name, reject=True)
+        if "error 47:" not in out:
+            raise AssertionError(f"string assigned to {space} pointer\n{out}")
+
+
+def check_literal_pointers(cwd, cc, sim, flags, mode=None):
+    """Resolve each pointer from its stored bytes and check the contents in CODE."""
+    addr = compile_objects(cwd, cc, [*flags, *([mode] if mode else [])], ("literals",))
+    data = image(cwd)
+    endian = "big" if mode == "--keil-data" else "little"
+    start = addr["boot"]
+    out = simulate(cwd, sim, [f"break {addr['stop']}", "step 50000",
+                              f"dump /h xram {start} {start+11} 12", "dump /h xram 0x4950 0x4952 3"])
+    expect(dump(out, 0x4950, 3), b"leb", "dereferenced string addresses")
+
+    def contents(name, strings, size=3):
+        block = (dump(out, start, 12) if name == "boot" else
+                 bytes(data[addr[name]+i] for i in range(size * len(strings))))
+        order = "big" if size == 3 and mode else endian
+        for i, item in enumerate(strings):
+            label = f"{name}[{i}]"
+            ptr = int.from_bytes(block[i*size:(i+1)*size], order)
+            if item is None:
+                expect(ptr, 0, label + " null pointer")
+                continue
+            text, width = item
+            if size == 3:
+                expect(ptr >> 16, 0xff if mode else 0x80, label + " CODE tag")
+            expected = b"".join(ord(c).to_bytes(width, endian) for c in text + "\0")
+            actual = bytes(data[(ptr & 0xffff)+j] for j in range(len(expected)))
+            expect(actual, expected, label + " string bytes")
+
+    contents("strings", [("GE", 1), ("wide", 4), ("pair", 2), ("far", 4), ("cast", 1),
+                         ("ext", 1), ("st", 1), ("alf", 2), ("rd", 4), None])
+    contents("specific", [("name", 1), ("hello", 4), ("also", 1), None], 2)
+    contents("entry", [("table", 1)])
+    contents("boot", [("global", 1), ("start", 4), ("hint", 1), None])
+
 
 def check_constants(cwd, cc, sim, flags, mode):
     """Check the selector and address bytes independently of C round trips."""

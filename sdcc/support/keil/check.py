@@ -562,7 +562,8 @@ def main():
                           check_groups, check_combined, check_slot_byte, check_queue, check_forward,
                           check_sampled, check_fields, check_shift, check_pass, check_polled, check_indexed,
                           check_constants, check_byte_result, check_preserved, check_reduction,
-                          check_active_branches, check_initializers, check_initializer_errors)
+                          check_active_branches, check_initializers, check_initializer_errors,
+                          check_literal_pointers)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
     parser.add_argument("--sim", default="s51")
@@ -585,12 +586,14 @@ def main():
                         check_ordinary(cwd, args.cc, args.sim, flags)
                     if mode == MODES[0]:
                         check_initializers(cwd, args.cc, args.sim, flags)
+                        check_literal_pointers(cwd, args.cc, args.sim, flags)
                         check_stack_arguments(cwd, args.cc, args.sim, flags)
                         check_pointer_stores(cwd, args.cc, args.sim, flags)
                     check_stack_arguments(cwd, args.cc, args.sim, flags, mode)
                     check_pointer_stores(cwd, args.cc, args.sim, [*flags, mode])
                     check_objects(cwd, args.cc, args.sim, flags, mode)
                     check_initializers(cwd, args.cc, args.sim, flags, mode)
+                    check_literal_pointers(cwd, args.cc, args.sim, flags, mode)
                     check_constants(cwd, args.cc, args.sim, flags, mode)
                     check_runtime(cwd, args.cc, args.sim, flags, mode)
                     check_wide_shifts(cwd, args.cc, args.sim, flags, mode)

@@ -530,6 +530,10 @@ initValPointer (ast *expr)
       memmap *oclass = SPEC_OCLS (expr->etype);
 
       val = copyValue (AST_VALUE (expr));
+      /* A cast changes the pointer type. Keep the original literal symbol
+         so the static segment emits its label only once. */
+      if (AST_SYMBOL (expr)->isstrlit)
+        val->sym = AST_SYMBOL (expr);
       val->type = newLink (DECLARATOR);
       if (SPEC_SCLS (expr->etype) == S_CODE)
         {
@@ -1621,11 +1625,14 @@ int
 printIvalCharPtr (symbol * sym, sym_link * type, value * val, struct dbuf_s *oBuf)
 {
   int size = 0;
-  char *p;
 
-  if (val && !!(p = (char *) malloc (strlen (val->name) + 1)))
+  /* A relocation can include a byte offset. Retain the base string
+     itself when emitStaticSeg discards unused literal symbols. */
+  const char *name = val->sym && val->sym->isstrlit ? val->sym->name : val->name;
+  char *p = malloc (strlen (name) + 1);
+  if (p)
     {
-      strcpy (p, val->name);
+      strcpy (p, name);
       addSet (&ccpStr, p);
     }
 
@@ -1635,7 +1642,7 @@ printIvalCharPtr (symbol * sym, sym_link * type, value * val, struct dbuf_s *oBu
    */
   size = getSize (type);
 
-  if (val->name && strlen (val->name))
+  if (val->name[0])
     {
       if (size == 1)            /* This appears to be Z80 specific?? */
         {
@@ -1778,6 +1785,7 @@ void
 printIvalPtr (symbol *sym, sym_link *type, initList *ilist, struct dbuf_s *oBuf)
 {
   value *val;
+  bool charPointer, stringLiteral;
   int size;
 
   /* if deep then   */
@@ -1794,17 +1802,22 @@ printIvalPtr (symbol *sym, sym_link *type, initList *ilist, struct dbuf_s *oBuf)
   if (!(val = initPointer (ilist, type, 1)))
     return;
 
-  /* if character pointer */
-  if (IS_CHAR (type->next) || IS_INT (type->next) && IS_UNSIGNED (type->next))
-    if (printIvalCharPtr (sym, type, val, oBuf))
-      return;
-
-  /* check the type      */
-  if (compareType (type, val->type) == 0)
+  charPointer = IS_CHAR (type->next) || (IS_INT (type->next) && IS_UNSIGNED (type->next));
+  stringLiteral = val->sym && val->sym->isstrlit;
+  if (!charPointer && !(stringLiteral && IS_VOID (type->next) && IS_CODEPTR (type)) &&
+      compareType (type, val->type) == 0)
     {
       assert (ilist != NULL);
       werrorfl (ilist->filename, ilist->lineno, W_INIT_WRONG);
       printFromToType (val->type, type);
+    }
+
+  /* A literal array carries its contents in the value union. The target
+     pointer needs the CODE relocation, even for a const void * destination. */
+  if (charPointer || stringLiteral)
+    {
+      printIvalCharPtr (sym, type, val, oBuf);
+      return;
     }
 
   /* if val is literal */

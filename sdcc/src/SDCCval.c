@@ -3389,6 +3389,8 @@ valForArray (ast * arrExpr)
     {
       SNPRINTF (val->name, sizeof (val->name), "(%s + %d)",
                 AST_SYMBOL (arrExpr->left)->rname, AST_ULONG_VALUE (arrExpr->right) * size);
+      if (AST_SYMBOL (arrExpr->left)->isstrlit)
+        val->sym = AST_SYMBOL (arrExpr->left);
       if (SPEC_SCLS (arrExpr->left->etype) == S_CODE)
         DCL_TYPE (val->type) = CPOINTER;
       else if (SPEC_SCLS (arrExpr->left->etype) == S_XDATA)
@@ -3532,6 +3534,8 @@ valForCastAggr (ast * aexpr, sym_link * type, ast * cnst, int op)
   SNPRINTF (val->name, sizeof (val->name), "(%s %c %d)",
             AST_SYMBOL (aexpr)->rname, op, getSize (type->next) * AST_ULONG_VALUE (cnst));
 
+  if (AST_SYMBOL (aexpr)->isstrlit)
+    val->sym = AST_SYMBOL (aexpr);
   val->type = type;
   val->etype = getSpec (val->type);
   return val;
