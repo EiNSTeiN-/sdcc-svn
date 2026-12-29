@@ -319,6 +319,35 @@ For `count(&current)`, the caller supplies 01h, 43h and feh in active R3, R2 and
 
 Register slots must be disjoint. With plain `__keil`, error 272 rejects overlapping registers, memory arguments, variadic functions, SDCC `__banked` calls and other unsupported signatures. Treat ACC, B, DPTR, arithmetic flags and the active bank as caller-save. The compiler uses register-relative moves and can save live registers on the internal stack. Inactive banks must remain untouched. Inline assembly, other compilers' libraries, unmarked functions and special interrupts need their own bank checks. Cross-unit calls still require matching prototypes. The linker checks data modes and the extended interfaces below. Ordinary prototypes still require a shared header.
 
+### Returning a byte in the active bank
+
+For a byte result in the default C51 register, plain `__keil` is enough. Put the prototype in a shared header and include it in both translation units.
+
+```c
+/* modes.h */
+#include <stdint.h>
+uint8_t mode_count(void) __keil;
+
+/* modes.c */
+#include "modes.h"
+uint8_t mode_count(void) __keil { return 3; }
+
+/* slots.c */
+#include "modes.h"
+uint8_t slot_count(void) __keil { return mode_count() + 1; }
+```
+
+In both C51 layouts the large-model build with `--stack-auto --fomit-frame-pointer --opt-code-size --function-sections` fits `mode_count` in three bytes.
+
+```asm
+mov r7,#0x03    ; 7f 03
+ret             ; 22
+```
+
+PSW selects which R7 receives the byte. In banks 0 through 3 the addresses are 07h, 0fh, 17h and 1fh. This literal return preserves DPTR. The caller reads the active R7 after the call and returns 4. Without `__keil`, the ordinary SDCC byte return uses DPL.
+
+Writing `__keil __keil_regs(R7)` on both sides produces the same instructions and adds an explicit register map to the object interface. If only one side uses the map, the linker reports `Missing C51 interface for _mode_count`. Keep the declarations consistent and rebuild both objects. The [register tests](sdcc/support/keil/extended.py) link both matching pairs, reject both mixed pairs and exercise the leaf and caller in all four banks.
+
 ### Fixed parameter blocks
 
 Use `--keil-data` and put the block declaration in a shared header. The short form selects XDATA and one register argument. The full form `__keil_params(__xdata, 0x52fb, 1)` is equivalent. It also accepts `__data` or `__idata` and a register prefix length from zero to three. The normal C51 register restrictions apply within the prefix. Every argument has a slot, including the ones that arrive in registers. Offsets are the sum of preceding argument sizes, with no padding.

@@ -561,7 +561,7 @@ def main():
                           check_banks, check_bank_errors, check_moves, check_named, check_named_errors,
                           check_groups, check_combined, check_slot_byte, check_queue, check_forward,
                           check_sampled, check_fields, check_shift, check_pass, check_polled, check_indexed,
-                          check_constants)
+                          check_constants, check_byte_result)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
     parser.add_argument("--sim", default="s51")
@@ -616,6 +616,8 @@ def main():
         check_overlay_errors(cwd, args.cc, args.sim, args.stock)
         check_bank_errors(cwd, args.cc, args.stock)
         check_named_errors(cwd, args.cc, args.stock)
+        for mode in MODES:
+            check_byte_result(cwd, args.cc, args.sim, mode)
         check_groups(cwd, args.cc, args.sim)
         check_queue(cwd, args.cc, args.sim)
         check_forward(cwd, args.cc, args.sim)

@@ -690,6 +690,41 @@ def check_named(cwd, cc, sim, flags):
             expect(regs[7], ((0x82 ^ fixed_value) + 0x57) & 255, name + " saved registers")
 
 
+def check_byte_result(cwd, cc, sim, mode):
+    """The default byte result and an explicit R7 map share code but have different link records."""
+    flags = ["-mmcs51", "--model-large", "--stack-auto", "--fomit-frame-pointer",
+             "--std-sdcc11", "--opt-code-size", "--Werror", "--function-sections", mode]
+    linker = Path(shutil.which(cc) or cc).absolute().with_name("sdld")
+    for kind, suffix in (("plain", ""), ("mapped", " __keil_regs(R7)")):
+        signature = "uint8_t mode_count(void) __keil" + suffix
+        (cwd / "modes.h").write_text("#include <stdint.h>\n" + signature + ";\n")
+        (cwd / "modes.c").write_text('#include "modes.h"\n' + signature + " { return 3; }\n")
+        (cwd / "slots.c").write_text('#include "modes.h"\n'
+                                     'uint8_t slot_count(void) __keil { return mode_count() + 1; }\n')
+        for unit in ("modes", "slots"):
+            run(cwd, cc, *flags, "-c", unit + ".c", "-o", f"{unit}_{kind}.rel")
+    for leaf in ("plain", "mapped"):
+        for caller in ("plain", "mapped"):
+            msg = run(cwd, linker, "-n", "-i", "-b", "C51F_mode_count=0x8407:0x840a",
+                      "-b", "C51F_slot_count=0x4240:0x4260", "app.ihx",
+                      f"slots_{caller}.rel", f"modes_{leaf}.rel", "-e", reject=leaf != caller)
+            if leaf != caller:
+                if "Missing C51 interface for _mode_count" not in msg:
+                    raise AssertionError(msg)
+                continue
+            data = image(cwd)
+            expect(bytes(data[i] for i in range(0x8407, 0x840a)), b"\x7f\x03\x22", "MOV R7,#3 and RET")
+            for bank in range(4):
+                initial, setup = registers(bank, 0x1a55, {})
+                setup.append("set mem sfr 0x82 0xab 0xcd")
+                out, regs = execute(cwd, sim, setup, 0x8407, 0x1a55, bank, initial)
+                expect(regs[:7], initial[bank*8:bank*8+7], "unchanged active R0 through R6")
+                expect(regs[7], 3, "byte result in active R7")
+                expect(dump(out, 128, 4)[2:], b"\xab\xcd", "literal return leaves DPTR intact")
+                _, regs = execute(cwd, sim, setup, 0x4240, 0x1a55, bank, initial)
+                expect(regs[7], 4, "caller consumes the byte in active R7")
+
+
 def check_named_errors(cwd, cc, stock):
     flags = ["-mmcs51", "--model-large", "--keil-data"]
     run(cwd, cc, *flags, "-c", HERE / "named.c")
