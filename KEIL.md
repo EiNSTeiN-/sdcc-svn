@@ -592,6 +592,24 @@ With `-mmcs51 --model-large --stack-auto --std-sdcc11 --opt-code-size --keil-dat
 
 For `at_dptr`, SDCC replaces `mov r1,a` above with `mov dpl,a` and finishes with `mov dph,a`, `ret`. The 15-byte lookup leaves the address ready for `movx a,@dptr`. It uses only ACC, B, DPTR and flags. The caller can keep two samples in active R6 and R7 across the call, even outside register bank zero.
 
+An ordinary local can hold the offset. With short records both factors can be bytes, which promote to `int` in C.
+
+```c
+typedef struct { uint8_t bytes[23]; } Packet;
+extern volatile __xdata Packet packets[4];
+
+volatile Packet __xdata *at_offset(uint8_t i)
+    __keil __keil_regs(DPTR, ACC) __preserves_regs(r6, r7)
+{
+    uint16_t offset = i * (uint8_t)sizeof(Packet);
+    return (volatile Packet __xdata *)((uint16_t)packets + offset);
+}
+```
+
+For `packets` at 52fbh, this emits `75 f0 17 a4 24 fb f5 82 74 52 35 f0 f5 83 22`. Writing the product directly in the address expression gives the same bytes. At index 255, `MUL AB` produces 16e9h, and `ADD` and `ADDC` produce 69e4h in DPTR. Declaring `offset` as `uint8_t` discards the high byte and produces 53e4h. The compiler respects that truncation.
+
+For a signed 16-bit product the compact form requires a stride of at most 128 so that even `255 * stride` fits. For larger records retain the unsigned widening in `at_dptr`. It handles strides through 255 without signed overflow.
+
 For index 1 the low-byte addition carries. The resulting address is 42e9h and the generic result is `01 42 e9`. A direct same-page [short call](#link-time-relaxation) saves one more byte in `convert`. If an existing entry returns `uint16_t` in `AR1`, write `return (volatile Record __xdata *)as_word(i);` in a generic-pointer caller. The intermediate type selects XDATA. A CODE conversion selects a different tag.
 
 Both C51 pointer modes support this conversion. For an existing 32-bit packed interface, `return (uint32_t)(volatile Record __xdata *)address;` produces `0x000142e9UL` from 42e9h and `0x00010000UL` from a runtime XDATA address of zero. A generic null return remains `return 0;`. Keep a separate implementation for builds without `__SDCC_KEIL_GENERIC_POINTERS` when an external consumer expects C51 tags. Changing a function's return type from `uint32_t` to a pointer requires checking every caller, declaration and fixed entry.

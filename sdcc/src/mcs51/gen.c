@@ -4559,8 +4559,8 @@ c51IndexedAddress (symbol *sym, iCode *first)
 {
   sym_link *t = sym->type;
   const struct keil_registers *result = &keilRegisters[FUNC_KEIL_RESULT (t)];
-  iCode *address, *base, *mul, *sum, *value, *ret, *ic;
-  operand *ptr;
+  iCode *address = NULL, *mul = NULL, *sum, *value, *ret, *ic;
+  operand *ptr = NULL, *base = NULL, *offset = NULL;
   bool word;
 
   if (options.nopeep || !first || first->argreg < C51_NAMED_BASE ||
@@ -4573,41 +4573,52 @@ c51IndexedAddress (symbol *sym, iCode *first)
       IFFUNC_ISCRITICAL (t) || IFFUNC_ISISR (t) || IFFUNC_CALLEESAVES (t) || IFFUNC_ISNAKED (t))
     return FALSE;
 
-  address = first->next;
-  if (!address || address->op != ADDRESS_OF || !resultRemat (address) ||
-      !IS_TRUE_SYMOP (IC_LEFT (address)) || OP_SYMBOL (IC_LEFT (address))->onStack)
-    return FALSE;
-  ptr = IC_RESULT (address);
-  if (!IS_FARPTR (operandType (ptr)) || operandSize (ptr) != 2 || !c51Immediate (ptr))
-    return FALSE;
-
-  /* A bounded array subscript uses pointer arithmetic. A raw address
-     calculation may instead rely on unsigned 16-bit wraparound. */
-  word = IS_CAST_ICODE (address->next);
-  base = word ? address->next : address;
-  if (word && (!isOperandEqual (IC_RIGHT (base), ptr) || !c51WordTemp (IC_RESULT (base))))
-    return FALSE;
-  mul = base->next;
-  if (!mul || mul->op != '*' || !isOperandEqual (IC_LEFT (mul), IC_RESULT (first)) ||
-      !IS_OP_LITERAL (IC_RIGHT (mul)) || operandLitValueUll (IC_RIGHT (mul)) > 255 ||
-      !c51WordTemp (IC_RESULT (mul)))
-    return FALSE;
-  sum = mul->next;
-  /* SDCC distinguishes unsigned short from unsigned int, even though
-     the two representations are identical here. */
-  if (word && IS_CAST_ICODE (sum) && isOperandEqual (IC_RIGHT (sum), IC_RESULT (base)) &&
-      c51WordTemp (IC_RESULT (sum)))
+  /* An offset local can put the multiplication before the address.
+     Track the two values separately through word conversions. Never
+     discard a narrowing conversion or an intervening memory access. */
+  for (ic = first->next; ic && ic->op != '+'; ic = ic->next)
     {
-      base = sum;
-      sum = sum->next;
+      if (ic->op == ADDRESS_OF && !address)
+        {
+          address = ic;
+          ptr = base = IC_RESULT (ic);
+          if (!resultRemat (ic) || !IS_TRUE_SYMOP (IC_LEFT (ic)) || OP_SYMBOL (IC_LEFT (ic))->onStack ||
+              !IS_FARPTR (operandType (ptr)) || operandSize (ptr) != 2 || !c51Immediate (ptr))
+            return FALSE;
+        }
+      else if (ic->op == '*' && !mul)
+        {
+          /* Byte operands promote to signed int. Accept that product
+             only when the entire index range fits in a positive int. */
+          mul = ic;
+          offset = IC_RESULT (ic);
+          if (!isOperandEqual (IC_LEFT (ic), IC_RESULT (first)) || !IS_OP_LITERAL (IC_RIGHT (ic)) ||
+              !IS_ITEMP (offset) || IS_OP_VOLATILE (offset) || !IS_INT (operandType (offset)) ||
+              operandSize (offset) != 2 ||
+              operandLitValueUll (IC_RIGHT (ic)) > (IS_UNSIGNED (operandType (offset)) ? 255 : 32767 / 255))
+            return FALSE;
+        }
+      else if (IS_CAST_ICODE (ic) && c51WordTemp (IC_RESULT (ic)))
+        {
+          if (base && isOperandEqual (IC_RIGHT (ic), base))
+            base = IC_RESULT (ic);
+          else if (offset && isOperandEqual (IC_RIGHT (ic), offset))
+            offset = IC_RESULT (ic);
+          else
+            return FALSE;
+        }
+      else
+        return FALSE;
     }
-  if (!sum || sum->op != '+' || !isOperandEqual (IC_LEFT (sum), IC_RESULT (base)) ||
-      !isOperandEqual (IC_RIGHT (sum), IC_RESULT (mul)) || !IS_ITEMP (IC_RESULT (sum)) ||
+  sum = ic;
+  word = base != ptr;
+  if (!sum || !base || !offset || !isOperandEqual (IC_LEFT (sum), base) ||
+      !isOperandEqual (IC_RIGHT (sum), offset) || !IS_ITEMP (IC_RESULT (sum)) ||
       (word ? !c51WordTemp (IC_RESULT (sum)) : !IS_FARPTR (operandType (IC_RESULT (sum)))))
     return FALSE;
   value = sum;
-  if (word && IS_ASSIGN_ICODE (value->next) && isOperandEqual (IC_RIGHT (value->next), IC_RESULT (value)) &&
-      c51WordTemp (IC_RESULT (value->next)))
+  if (word && (IS_ASSIGN_ICODE (value->next) || IS_CAST_ICODE (value->next)) &&
+      isOperandEqual (IC_RIGHT (value->next), IC_RESULT (value)) && c51WordTemp (IC_RESULT (value->next)))
     value = value->next;
   if (word && IS_CAST_ICODE (value->next) && isOperandEqual (IC_RIGHT (value->next), IC_RESULT (value)) &&
       IS_ITEMP (IC_RESULT (value->next)) && IS_FARPTR (operandType (IC_RESULT (value->next))))

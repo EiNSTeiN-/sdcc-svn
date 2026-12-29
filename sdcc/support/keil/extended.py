@@ -1033,12 +1033,16 @@ const unsigned long __code bad[] = { (unsigned long)ptr };
 
 def check_indexed(cwd, cc, sim):
     """Return a relocated XDATA address, with and without its generic tag."""
+    packet_views = ("at_packet", "at_offset", "at_truncated")
+    dptr_views = ("at_dptr", *packet_views)
     flags = ["-mmcs51", "--model-large", "--stack-auto", "--std-sdcc11", "--opt-code-size",
              "--fomit-frame-pointer", "--function-sections", "--data-loc", "0x30", "--Werror"]
     client = """
 #include <stdint.h>
 typedef struct { uint8_t bytes[235]; } Record;
+typedef struct { uint8_t bytes[23]; } Packet;
 volatile __xdata __at(0x41fe) Record records[4];
+volatile __xdata __at(0x52fb) Packet packets[4];
 __xdata __at(0xff01) uint8_t anchor;
 extern volatile Record __xdata *at_byte(uint8_t) __keil __keil_regs(AR1, ACC);
 extern uint16_t as_word(uint8_t) __keil __keil_regs(AR1, ACC);
@@ -1078,6 +1082,8 @@ uint32_t packed(uint16_t address)
                           "at_dptr": bytes.fromhex("75 f0 eb a4 24 fe f5 82 74 41 35 f0 f5 83 22"),
                           "as_word": bytes.fromhex("75 f0 ff a4 24 01 f9 74 ff 35 f0 22"),
                           "wrap": bytes.fromhex("75 f0 ff a4 24 01 f8 74 ff 35 f0 fc 7d 01 22")}
+                for name in ("at_packet", "at_offset"):
+                    bodies[name] = bytes.fromhex("75 f0 17 a4 24 fb f5 82 74 52 35 f0 f5 83 22")
                 for caller, target in (("convert", "at_byte"), ("promote", "as_word")):
                     bodies[caller] = b"\x12" + addr[target].to_bytes(2, "big") + bytes.fromhex("fa 7b 01 22")
                 for name, code in bodies.items():
@@ -1096,7 +1102,7 @@ uint32_t packed(uint16_t address)
                 # Include an address of zero with its XDATA tag, unsigned
                 # products above 32767, and valid subscripts only for at_index.
                 i = (0, 1, 140, 255)[bank]
-                for name in ("at_index", "as_pointer", "at_byte", "at_dptr", "as_word", "wrap", "convert",
+                for name in ("at_index", "as_pointer", "at_byte", *dptr_views, "as_word", "wrap", "convert",
                              "promote", "in_code", "sample", "wide", "negative"):
                     # General support-library multiplication uses bank zero.
                     if name in ("wide", "negative") and bank:
@@ -1107,12 +1113,14 @@ uint32_t packed(uint16_t address)
                     out, regs = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial,
                                         ["dump /h sfr 224 224 1", "dump /h iram 69 69 1"])
                     expect(dump(out, 69, 1)[0], n if name == "sample" else 0x55, name + " volatile byte")
-                    if name in ("at_byte", "at_dptr", "at_index", "as_pointer", "convert"):
+                    if name in packet_views:
+                        word = 0x52fb + (23*n & 255 if name == "at_truncated" else 23*n)
+                    elif name in ("at_byte", "at_dptr", "at_index", "as_pointer", "convert"):
                         word = (0x41fe + 235*n) & 0xffff
                     else:
                         stride = {"wide": 257, "negative": 13, "sample": 19}.get(name, 255)
                         word = (0xff01 + stride*(-1 if name == "negative" else n)) & 0xffff
-                    if name == "at_dptr":
+                    if name in dptr_views:
                         loc = ()
                         expect(dump(out, 128, 4)[2:], word.to_bytes(2, "little"), "indexed DPTR")
                         expect(regs[6:], initial[bank*8+6:bank*8+8], "lookup preserves live samples")
@@ -1125,7 +1133,7 @@ uint32_t packed(uint16_t address)
                                (b"\xff" if name == "in_code" else b"\x01") + word.to_bytes(2, "big"),
                                name + " generic pointer")
                     if not extra and name in bodies:
-                        if name != "at_dptr":
+                        if name not in dptr_views:
                             expect(dump(out, 128, 4)[2:], b"\x81\x45", name + " DPTR")
                         for j in set(range(8)) - set(loc):
                             expect(regs[j], initial[bank*8+j], name + f" R{j} survives")
