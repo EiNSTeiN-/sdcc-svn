@@ -35,3 +35,12 @@ replace {
 	jb	%1,%3
 %2:
 } if c51ForwardInRange(%3), labelRefCountChange(%2 -1)
+
+// These rules run after the normal label cleanup. Drop a skip target
+// only if the inverted branch was its last user. Even an empty label
+// can split a relocatable object record.
+replace {
+%1:
+} by {
+	;	Removed unused active-bank skip label %1
+} if c51ActiveFunction(), labelRefCount(%1 0)

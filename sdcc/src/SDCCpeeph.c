@@ -161,6 +161,11 @@ FBYNAME (c51Function)
   return currFunc && FUNC_ISKEIL (currFunc->type);
 }
 
+FBYNAME (c51ActiveFunction)
+{
+  return currFunc && FUNC_KEIL_ACTIVE_BANK (currFunc->type);
+}
+
 /*-----------------------------------------------------------------*/
 /* labelInRange - will check to see if label is within range       */
 /*-----------------------------------------------------------------*/
@@ -2413,6 +2418,9 @@ ftab[] =                                            // sorted on the number of t
   },
   {
     "c51Function", c51Function
+  },
+  {
+    "c51ActiveFunction", c51ActiveFunction
   },
   {
     "xramMovcOption", xramMovcOption                // 2

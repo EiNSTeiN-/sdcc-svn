@@ -1071,6 +1071,11 @@ def check_active_branches(cwd, cc, sim):
                         prefix = bytes(code[addr[name] + i] for i in range(12))
                         if bytes(transfer) not in prefix:
                             raise AssertionError(f"{name} branch encoding: {prefix.hex()}")
+                        body = asm.split(f"_{name}:", 1)[1].split(";-----", 1)[0]
+                        instructions = re.sub(r";[^\n]*", "", body)
+                        for label in re.findall(r"^(\d+\$):", instructions, re.M):
+                            if instructions.count(label) == 1:
+                                raise AssertionError(f"{name} left unused skip label {label}")
             for bank in range(4):
                 for name, n, result, visits in cases:
                     named = name == "named_countdown"
