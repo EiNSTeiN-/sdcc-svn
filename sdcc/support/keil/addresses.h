@@ -6,6 +6,16 @@
 typedef struct { uint8_t tag, high, low; } Slot;
 typedef struct { uint8_t status; Slot packet; } Message;
 
+typedef struct {
+    uint32_t source;
+    uint16_t destination;
+    volatile __xdata uint8_t *cursor;
+} Transfer;
+
+void prepare_transfer(Transfer __idata *p);
+void transfer_words(uint32_t __idata *out);
+uint32_t select_transfer(uint16_t destination);
+uint32_t add_transfer(uint16_t destination);
 void load_slot(uint16_t slot);
 void hold_slot(void);
 void select_packet(void);

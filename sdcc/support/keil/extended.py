@@ -1670,6 +1670,19 @@ def check_xdata_addresses(cwd, cc, sim, flags):
     if "--model-large" in flags and "--stack-auto" in flags and "--no-peep" not in flags:
         asm = (cwd / "addresses.asm").read_text().split("_select_packet:")[1].split("_probe_fields:")[0]
         expect(asm.count("mov\tdptr,#(_queue + 0x0005)"), 2, "reload slot address after call")
+    if "--model-large" in flags and "--stack-auto" in flags:
+        # A memory-only test also passes if the address spills to the stack.
+        # Check the symbolic operands before either definition is available.
+        asm = (cwd / "addresses.asm").read_text().split("_prepare_transfer:")[1]
+        stores, tail = asm.split("_transfer_words:")
+        words, rest = tail.split("_select_transfer:")
+        expect(len(re.findall(r"mov\s+@r[01],#.*_queue.*0x0001", words)), 2,
+               "store a constant high word plus a linked address")
+        expect(len(re.findall(r"mov\s+@r[01],#.*_queue", stores)), 4,
+               "store the packed address and pointer directly through IDATA")
+        for code in rest.split("_add_transfer:"):
+            expect(len(re.findall(r"orl\s+ar[0-7],#.*_queue", code)), 2,
+                   "merge only the relocated low word with the runtime high word")
     order = "big" if "--keil-data" in flags else "little"
     for base in (0x42fc, 0xfff8):
         run(cwd, cc, *flags, f"-DQUEUE_BASE={base}", "-c", HERE / "address_owner.c")
@@ -1685,7 +1698,8 @@ def check_xdata_addresses(cwd, cc, sim, flags):
                        f"{name} returns the relocated word in DPTR and constants in B and A")
         out = simulate(cwd, sim, [f"break {addr['stop']}", "step 50000",
                                   "dump /h xram 0x5100 0x510f 16", "dump /h xram 0x5110 0x511f 16",
-                                  "dump /h xram 0x5120 0x5123 4"])
+                                  "dump /h xram 0x5120 0x5123 4", "dump /h xram 0x5124 0x512b 8",
+                                  "dump /h iram 0xa0 0xa7 8", "dump /h iram 0xa8 0xaf 8"])
         expected = b"".join(((base + i) & 0xffff).to_bytes(2, order)
                             for i in (5, 5, 0, 2, 7, 5 + 0x1234, 0, 7))
         expect(dump(out, 0x5100, 16), expected, "XDATA address words")
@@ -1694,6 +1708,12 @@ def check_xdata_addresses(cwd, cc, sim, flags):
         expect(dump(out, 0x5110, 16), b"".join(x.to_bytes(4, order) for x in packed),
                "packed addresses, carry from the low word and sign extension")
         expect(dump(out, 0x5120, 4), (base + 7).to_bytes(2, order) + b"\x01\xa5", "volatile cursor")
+        expect(dump(out, 0xa0, 8), (0x10000 | (base + 5)).to_bytes(4, order) +
+               (0x1260).to_bytes(2, order) + base.to_bytes(2, order), "IDATA transfer fields")
+        expect(dump(out, 0xa8, 8), (0x81230000 + base + 1).to_bytes(4, order) +
+               (0x12340001 + base + 7).to_bytes(4, order), "IDATA with and without carry")
+        expect(dump(out, 0x5124, 8), (0x81fe0000 | (base + 7)).to_bytes(4, order) +
+               (0xffff0000 + base + 5).to_bytes(4, order), "runtime high word and linked low word")
         # Only the final dereference may touch the packet itself.
         cursor = [(op, 0x5120 + offset) for op in ("write", "read") for offset in (0, 1)]
         check_events(cwd, sim, addr["select_packet"], addr["stop"],

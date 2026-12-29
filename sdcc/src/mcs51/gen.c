@@ -813,7 +813,12 @@ aopForRemat (symbol * sym)
 
   for (;;)
     {
-      if (ic->op == '+')
+      if (ic->op == '|')
+        {
+          aop->aopu.aop_immd.high_word = (unsigned) (operandLitValueUll (IC_RIGHT (ic)) >> 16);
+          ic = OP_SYMBOL (IC_LEFT (ic))->rematiCode;
+        }
+      else if (ic->op == '+')
         {
           val += (int) operandLitValue (IC_RIGHT (ic));
           ic = OP_SYMBOL (IC_LEFT (ic))->rematiCode;
@@ -826,6 +831,9 @@ aopForRemat (symbol * sym)
       else if (IS_CAST_ICODE (ic))
         {
           from_type = operandType (IC_RIGHT (ic));
+          if (options.keil_xdata_addresses && IS_INT (from_type) && IS_UNSIGNED (from_type) &&
+              getSize (from_type) == 2 && operandSize (IC_RESULT (ic)) == 4)
+            aop->aopu.aop_immd.packed_word = true;
           from_name = IS_SYMOP (IC_RIGHT (ic)) ? OP_SYMBOL (IC_RIGHT (ic))->name : NULL;
           aop->aopu.aop_immd.from_cast_remat = 1;
           ic = OP_SYMBOL (IC_RIGHT (ic))->rematiCode;
@@ -1542,7 +1550,9 @@ aopGet (operand * oper, int offset, bool bit16, bool dname)
           break;
 
         case AOP_IMMD:
-          if (aop->aopu.aop_immd.from_cast_remat && opIsGptr (oper) && offset == GPTRSIZE - 1)
+          if (aop->aopu.aop_immd.packed_word && offset >= 2)
+            dbuf_tprintf (&dbuf, "#!constbyte", (aop->aopu.aop_immd.high_word >> ((offset - 2) * 8)) & 0xff);
+          else if (aop->aopu.aop_immd.from_cast_remat && opIsGptr (oper) && offset == GPTRSIZE - 1)
             {
               dbuf_printf (&dbuf, "%s", aop->aopu.aop_immd.aop_immd2);
             }
@@ -8797,9 +8807,16 @@ genOr (iCode * ic, iCode * ifx)
     {
       for (; size--; offset++)
         {
-          if (AOP_TYPE (right) == AOP_LIT)
+          if (AOP_TYPE (right) == AOP_LIT ||
+              (AOP_TYPE (right) == AOP_IMMD && AOP (right)->aopu.aop_immd.packed_word))
             {
-              bytelit = (int) ((lit >> (offset * 8)) & 0x0FFL);
+              /* A relocated low byte cannot be folded to zero or 0xff. */
+              if (AOP_TYPE (right) == AOP_LIT)
+                bytelit = (int) ((lit >> (offset * 8)) & 0x0ffL);
+              else if (offset < 2)
+                bytelit = -1;
+              else
+                bytelit = (AOP (right)->aopu.aop_immd.high_word >> ((offset - 2) * 8)) & 0xff;
               if (bytelit == 0)
                 {
                   /* dummy read of volatile operand */

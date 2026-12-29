@@ -2856,6 +2856,30 @@ operandUsesAcc (operand * op, bool allowBitspace)
   return FALSE;
 }
 
+static bool
+rematerializableAddress (iCode *ic)
+{
+  return ic->op == ADDRESS_OF && IS_ITEMP (IC_RESULT (ic)) &&
+    IS_TRUE_SYMOP (IC_LEFT (ic)) && bitVectnBitsOn (OP_DEFS (IC_RESULT (ic))) == 1 &&
+    !OP_SYMBOL (IC_LEFT (ic))->onStack;
+}
+
+/* In p->field = &object the address-of between a one-byte IDATA
+   offset calculation and its store emits no instructions. Let the
+   store pick up the destination from A just as for a literal. */
+static bool
+c51AddressStore (iCode *ic, iCode *store)
+{
+  iCode *addr = ic->next;
+  operand *dest = IC_RESULT (ic);
+
+  return ic->op == '+' && isOperandLiteral (IC_RIGHT (ic)) &&
+    IS_PTR (operandType (dest)) && DCL_TYPE (operandType (dest)) == IPOINTER &&
+    !OP_SYMBOL (dest)->remat && addr && addr->next == store && rematerializableAddress (addr) &&
+    IS_FARPTR (operandType (IC_RESULT (addr))) && POINTER_SET (store) &&
+    isOperandEqual (IC_RESULT (store), dest) && isOperandEqual (IC_RIGHT (store), IC_RESULT (addr));
+}
+
 /*-----------------------------------------------------------------*/
 /* packRegsForAccUse - pack registers for acc use                  */
 /*-----------------------------------------------------------------*/
@@ -2907,7 +2931,7 @@ packRegsForAccUse (iCode * ic)
   if (!(uic = hTabItemWithKey (iCodehTab, bitVectFirstBit (OP_USES (IC_RESULT (ic))))))
     return;
 
-  if (ic->next != uic)
+  if (ic->next != uic && !(options.keil_xdata_addresses && c51AddressStore (ic, uic)))
     return;
 
   /* if it is a conditional branch then we definitely can */
@@ -3134,6 +3158,66 @@ c51XdataAddressWord (iCode *ic, sym_link *from_type, sym_link *to_type)
   return def && def->op == ADDRESS_OF && IS_FARPTR (operandType (IC_RESULT (def)));
 }
 
+static bool
+c51SingleUnsigned (operand *op, unsigned size)
+{
+  return IS_ITEMP (op) && !IS_OP_VOLATILE (op) && !OP_SYMBOL (op)->addrtaken &&
+    IS_INT (operandType (op)) && IS_UNSIGNED (operandType (op)) && operandSize (op) == size &&
+    bitVectnBitsOn (OP_DEFS (op)) == 1 && bitVectnBitsOn (OP_USES (op)) == 1;
+}
+
+/* Preserve a symbolic low word until its one use. For a run-time
+   high word this frees the register quartet needed by the shift.
+   An immediate high word can travel with the address directly to
+   an IDATA store. In either case the words occupy disjoint bits,
+   so addition needs no carry and can use the same OR instructions. */
+static bool
+c51PackedAddress (iCode *cast)
+{
+  iCode *pack = cast->next, *def, *store;
+  operand *word = IC_RIGHT (cast), *wide = IC_RESULT (cast), *high;
+  sym_link *ptr;
+
+  if (!pack || (pack->op != '|' && pack->op != '+') || !c51SingleUnsigned (word, 2) ||
+      !c51SingleUnsigned (wide, 4) || !c51SingleUnsigned (IC_RESULT (pack), 4))
+    return false;
+
+  def = OP_SYMBOL (word)->rematiCode;
+  if (!IS_CAST_ICODE (def) || !IS_FARPTR (operandType (IC_RIGHT (def))))
+    return false;
+
+  if (isOperandEqual (IC_RIGHT (pack), wide))
+    {
+      high = IC_LEFT (pack);
+      if (!c51SingleUnsigned (high, 4))
+        return false;
+      def = hTabItemWithKey (iCodehTab, bitVectFirstBit (OP_DEFS (high)));
+      if (!def || def->op != LEFT_OP || !isOperandLiteral (IC_RIGHT (def)) ||
+          operandLitValueUll (IC_RIGHT (def)) != 16)
+        return false;
+      pack->op = '|';
+      return true;
+    }
+
+  store = pack->next;
+  if (!isOperandEqual (IC_LEFT (pack), wide) || !isOperandLiteral (IC_RIGHT (pack)) ||
+      (operandLitValueUll (IC_RIGHT (pack)) & 0xffff) || !POINTER_SET (store) ||
+      !isOperandEqual (IC_RIGHT (store), IC_RESULT (pack)))
+    return false;
+  ptr = operandType (IC_RESULT (store));
+  /* For a first member the destination can still be a pointer to
+     the enclosing struct. genNearPointerSet takes its width from the value. */
+  if (!IS_PTR (ptr) || DCL_TYPE (ptr) != IPOINTER || IS_BITFIELD (getSpec (ptr->next)) ||
+      operandSize (IC_RIGHT (store)) != 4)
+    return false;
+
+  pack->op = '|';
+  OP_SYMBOL (IC_RESULT (pack))->remat = 1;
+  OP_SYMBOL (IC_RESULT (pack))->rematiCode = pack;
+  OP_SYMBOL (IC_RESULT (pack))->usl.spillLoc = NULL;
+  return true;
+}
+
 /*-----------------------------------------------------------------*/
 /* packRegisters - does some transformations to reduce register    */
 /*                   pressure                                      */
@@ -3209,11 +3293,7 @@ packRegisters (eBBlock ** ebpp, int blockno)
 
       /* if this is an itemp & result of an address of a true sym
          then mark this as rematerialisable   */
-      if (ic->op == ADDRESS_OF &&
-          IS_ITEMP (IC_RESULT (ic)) &&
-          IS_TRUE_SYMOP (IC_LEFT (ic)) &&
-          bitVectnBitsOn (OP_DEFS (IC_RESULT (ic))) == 1 &&
-          !OP_SYMBOL (IC_LEFT (ic))->onStack)
+      if (rematerializableAddress (ic))
         {
           OP_SYMBOL (IC_RESULT (ic))->remat = 1;
           OP_SYMBOL (IC_RESULT (ic))->rematiCode = ic;
@@ -3246,7 +3326,8 @@ packRegisters (eBBlock ** ebpp, int blockno)
           sym_link *to_type = operandType (IC_LEFT (ic));
           sym_link *from_type = operandType (IC_RIGHT (ic));
           if ((IS_PTR (to_type) && IS_PTR (from_type))
-              || (options.keil_xdata_addresses && c51XdataAddressWord (ic, from_type, to_type)))
+              || (options.keil_xdata_addresses &&
+                  (c51XdataAddressWord (ic, from_type, to_type) || c51PackedAddress (ic))))
             {
               OP_SYMBOL (IC_RESULT (ic))->remat = 1;
               OP_SYMBOL (IC_RESULT (ic))->rematiCode = ic;

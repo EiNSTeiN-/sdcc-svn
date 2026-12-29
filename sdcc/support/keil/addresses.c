@@ -48,3 +48,26 @@ uint32_t signed_address(void)
 {
     return 0x65430000UL + (int16_t)&queue[1].packet;
 }
+
+void prepare_transfer(Transfer __idata *p)
+{
+    p->source = 0x00010000UL | (uint16_t)&queue[1].packet;
+    p->destination = 0x1260;
+    p->cursor = &queue[0].status;
+}
+
+void transfer_words(uint32_t __idata *out)
+{
+    out[0] = 0x81230000UL + (uint16_t)&queue[0].packet;
+    out[1] = 0x12340001UL + (uint16_t)&queue[1].packet.low;
+}
+
+uint32_t select_transfer(uint16_t destination)
+{
+    return ((uint32_t)destination << 16) | (uint16_t)&queue[1].packet.low;
+}
+
+uint32_t add_transfer(uint16_t destination)
+{
+    return ((uint32_t)destination << 16) + (uint16_t)&queue[1].packet;
+}

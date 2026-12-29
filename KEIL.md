@@ -312,6 +312,67 @@ The linker applies one 16-bit relocation. Placing `queue` at `0x42fc` gives `90 
 
 The short sequence requires a direct unsigned 32-bit return, a known XDATA address widened from an unsigned 16-bit word and a constant with its low 16 bits clear. Each intermediate 32-bit value must have a single use. A nonzero low part can carry into the high word. For example, the [link and simulator checks](sdcc/support/keil/extended.py) add `0x12340001UL` to the address of the last byte at `0xffff` and require `0x12350000`. Signed extension, runtime addresses and `__keil` register returns keep their usual lowering.
 
+#### Storing a packed address in IDATA
+
+A caller can build a transfer record on its internal stack. The [record](sdcc/support/keil/addresses.h) has a four-byte source, a two-byte destination and a two-byte XDATA cursor. The [preparation routine](sdcc/support/keil/addresses.c) uses the same `--keil-xdata-addresses` option and the same external `queue` as the examples above.
+
+```c
+typedef struct {
+    uint32_t source;
+    uint16_t destination;
+    volatile __xdata uint8_t *cursor;
+} Transfer;
+
+void prepare_transfer(Transfer __idata *p)
+{
+    p->source = 0x00010000UL | (uint16_t)&queue[1].packet;
+    p->destination = 0x1260;
+    p->cursor = &queue[0].status;
+}
+```
+
+Here the integer interface expects the XDATA selector in bits 16 through 23. The explicit constant supplies that selector even in an ordinary SDCC translation unit. A C51 generic pointer parameter takes `&queue[1].packet` directly with the pointer modes described above.
+
+In the large stack-auto build, the first field goes straight to internal RAM through R1. The linker fills the two address bytes. The selector and the unused top byte are immediate constants.
+
+```asm
+mov  r1,dpl
+mov  @r1,#(_queue + 0x0005)
+inc  r1
+mov  @r1,#((_queue + 0x0005) >> 8)
+inc  r1
+mov  @r1,#0x01
+inc  r1
+mov  @r1,#0x00
+```
+
+The cursor at offset six also uses two immediate stores. Computing `&queue[0].status` emits no instructions, so the destination computed in A can pass directly to the indirect register. With `queue` at `0x42fc`, the complete record holds `01 43 01 00 60 12 fc 42` in ordinary and pointer-only layouts. With `--keil-data` it holds `00 01 43 01 12 60 42 fc`. Changing the placement updates both addresses without reading from the array.
+
+#### Combining a runtime high word with a linked address
+
+```c
+uint32_t select_transfer(uint16_t destination)
+{
+    return ((uint32_t)destination << 16) | (uint16_t)&queue[1].packet.low;
+}
+```
+
+For this [example](sdcc/support/keil/addresses.c) the shift leaves the bottom two registers zero. The compiler can use the address bytes as immediate operands and keep the high word in registers. The large stack-auto build finishes the expression as follows.
+
+```asm
+orl  ar6,#(_queue + 0x0007)
+orl  ar7,#((_queue + 0x0007) >> 8)
+mov  dpl,r6
+mov  dph,r7
+mov  b,r5
+mov  a,r4
+ret
+```
+
+With `destination = 0x81fe`, the [simulator checks](sdcc/support/keil/extended.py) return `0x81fe4303` at base `0x42fc` and `0x81feffff` at base `0xfff8`. The register allocation can vary with the surrounding code. Each byte of the high word survives the operation.
+
+Both examples accept `+` or `|` when the compiler can prove the two unsigned words occupy disjoint bits. The fast paths require single-use temporaries and a known XDATA symbol, optionally with a constant field offset. The IDATA store requires a constant upper word and an immediate four-byte store. The runtime case requires an unsigned 32-bit shift left by 16. A low part that can carry, a signed extension, a loaded pointer or a volatile intermediate uses the ordinary operations.
+
 ## Word fields and callbacks
 
 ```c

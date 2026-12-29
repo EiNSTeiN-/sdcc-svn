@@ -4,6 +4,9 @@ __sfr __at(0xb1) PSBANK;
 volatile __xdata __at(QUEUE_BASE) Message queue[2];
 volatile __xdata __at(0x5100) uint16_t addresses[8];
 static volatile __xdata __at(0x5110) uint32_t packed[4];
+static volatile __xdata __at(0x5124) uint32_t selected[2];
+static __idata __at(0xa0) Transfer transfer;
+static __idata __at(0xa8) uint32_t words[2];
 
 void load_slot(uint16_t slot)
 {
@@ -30,5 +33,9 @@ void main(void)
     packed[1] = queue_address();
     packed[2] = address_with_carry();
     packed[3] = signed_address();
+    prepare_transfer(&transfer);
+    transfer_words(words);
+    selected[0] = select_transfer(0x81fe);
+    selected[1] = add_transfer(0xffff);
     stop();
 }
