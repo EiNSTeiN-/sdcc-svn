@@ -43,6 +43,7 @@ static bmaprev_t bmaprev;
 void btree_clear_subtree(btree_t::vertex_descriptor v)
 {
   btree[v].first.clear();
+  btree[v].second = 0;
 
   boost::graph_traits<btree_t>::out_edge_iterator e, e_end;
   for(boost::tie(e, e_end) = boost::out_edges(v, btree); e != e_end; ++e)
@@ -111,11 +112,20 @@ void btree_add_symbol(struct symbol *s)
 
   wassert(bmap.find(block) != bmap.end());
   wassert(bmap[block] < boost::num_vertices(btree));
-  btree[bmap[block]].first.insert(s);
+  auto &node = btree[bmap[block]];
+  // redoStackOffsets visits the surviving symbols in segment order.
+  // Record a block-relative offset now, before the pointer-ordered
+  // set is traversed. Count each symbol only once.
+  if (node.first.insert(s).second && options.keil_stable_stack)
+    {
+      s->stack = node.second;
+      node.second += getSize(s->type);
+    }
 }
 
 static void btree_alloc_subtree(btree_t::vertex_descriptor v, int sPtr, int cssize, int *ssize)
 {
+  const int block_base = sPtr;
   std::set<symbol *>::iterator s, s_end;
   wassert(v < boost::num_vertices(btree));
   for(s = btree[v].first.begin(), s_end = btree[v].first.end(); s != s_end; ++s)
@@ -129,7 +139,10 @@ static void btree_alloc_subtree(btree_t::vertex_descriptor v, int sPtr, int cssi
 
       if(port->stack.direction > 0)
         {
-          SPEC_STAK (sym->etype) = sym->stack = (sPtr + !TARGET_PDK_LIKE);
+          // The MCS-51 internal stack grows upward. The parent has
+          // now been placed, so this block's base is known.
+          const int slot = options.keil_stable_stack ? block_base + sym->stack : sPtr;
+          SPEC_STAK (sym->etype) = sym->stack = (slot + !TARGET_PDK_LIKE);
           sPtr += size;
         }
       else
@@ -140,7 +153,6 @@ static void btree_alloc_subtree(btree_t::vertex_descriptor v, int sPtr, int cssi
       
       cssize += size;
     }
-  btree[v].second = cssize;
   if(cssize > *ssize)
     *ssize = cssize;
     

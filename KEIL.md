@@ -1530,6 +1530,26 @@ Include all interrupt paths and fixed allocations in the link. Check external as
 
 The frame pointer is a DATA object even when locals use the stack. In the small model with `--stack-auto` and a frame pointer, the [combined example](sdcc/support/keil/combined.c) places `_bp` at 08h by default. That is also R0 of register bank 1. An IDATA store starting at 05h can overwrite it on its fourth byte. In this example `--keil-overlays` reserves 00h through 1fh and moves `_bp` to 20h. To keep ordinary DATA outside the bit-addressable area as well, use `--data-loc 0x30`. Check the map for `_bp`, absolute objects and the stack before exercising register aliases.
 
+### Reproducible internal stack slots
+
+Add `--keil-stable-stack` when compiling MCS-51 units whose internal stack layout must be repeatable across installation paths. It works with `--stack-auto` or an individual `__reentrant` function and is independent of pointer encoding. The default allocator visits symbols in host pointer order. A different compiler installation path can change that order, the length of the instructions addressing the frame and the locations of following functions.
+
+With this option each lexical block numbers its surviving locals and spills in the order the compiler adds them to its stack segment. Allocation still removes register-only values. The parent block precedes nested blocks, and siblings still share space. Ordinary C declarations suffice.
+
+```c
+void save(uint8_t value, uint16_t address) __reentrant
+{
+    volatile uint8_t sp = value;
+    volatile uint16_t pc = address;
+    volatile uint8_t bytes[3];
+    /* Use the saved values and temporary buffer. */
+}
+```
+
+In the [complete example](sdcc/support/keil/stack.c) compiled with `-mmcs51 --model-large --stack-auto --std-sdcc11 --opt-code-size --keil-data --keil-stable-stack`, the address argument starts at `_bp - 4`. The locals start at `_bp + 1`, `_bp + 2` and `_bp + 4`. The first store uses `MOV R0,_bp`, `INC R0`, `MOV @R0,AR7`. The three-byte child and five-byte sibling both start at `_bp + 7`. The child's inner word starts at `_bp + 10`. The prologue reserves eleven bytes with `ADD A,#0x0b`. The simulator checks the addresses, live values and stack pointer after both calls.
+
+The option leaves stack arguments, external stack allocation and [linker overlays](#memory-overlays) alone. It makes no fixed-offset promise across source or optimization changes. Keep previously measured recipes on their original settings until you have checked sizes, placement and behavior with the new option.
+
 ## Combining all five features
 
 The [combined test](sdcc/support/keil/combined.c) exercises the complete call sequence in three CODE banks. Run `check.py` to execute it on the simulated 8052. To inspect the large-model assembly and map separately, start in the repository root with `prefix` set as in [Building and testing](#building-and-testing).

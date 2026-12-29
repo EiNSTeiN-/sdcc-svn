@@ -287,6 +287,7 @@ struct options
     int keil_gptr;              /* MCS51 - C51 generic pointers only */
     int keil_data;               /* MCS51 - C51 data layout and generic pointer tags */
     int keil_helpers;            /* MCS51 - call C51 register-based slot helpers */
+    int keil_stable_stack;       /* MCS51 - assign stack slots in allocation order */
     int keil_overlays;           /* MCS51 - let sdld allocate automatic storage */
     int function_sections;       /* MCS51 - one relocatable CODE area per function */
     int stack_size;             /* MCS51/DS390 - Tells the linker to allocate this space for stack */

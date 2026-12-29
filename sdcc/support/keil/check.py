@@ -169,6 +169,21 @@ def check_wide_shifts(cwd, cc, sim, flags, mode):
             expect(dump(out, base+i*512+n*8, 32), want, f"shift table {i} counts {n}..{n+3}")
 
 
+def check_stable_stack(cwd, cc, sim, flags):
+    """Check offsets through real C pointers, including nested and sibling blocks."""
+    run(cwd, cc, *flags, "--keil-stable-stack", "-o", "app.ihx", HERE / "stack.c")
+    stop = symbols(cwd)["stop"]
+    out = simulate(cwd, sim, [f"break {stop}", "step 200000", "dump /h xram 0x5300 0x530f 16"])
+    if f"Stop at 0x{stop:06x}:" not in out:
+        raise AssertionError(out[-900:])
+    data = dump(out, 0x5300, 16)
+    expect([p - data[0] for p in data[:6]], [0, 1, 3, 6, 9, 6], "stack block offsets")
+    expect(data[6:11], bytes.fromhex("6d 48 47 42 48"), "nested stack data and arguments")
+    expect(data[12] - data[11], 1, "second frame offsets")
+    expect(data[13], 0xb4, "second frame value")
+    expect(data[15], data[14], "SP after both calls")
+
+
 def check_mixed(cwd, cc):
     flags = ["-mmcs51", "--model-large", "--Werror"]
     run(cwd, cc, *flags, "-c", HERE / "access.c")
@@ -527,6 +542,7 @@ def main():
                     check_constants(cwd, args.cc, args.sim, flags, mode)
                     check_runtime(cwd, args.cc, args.sim, flags, mode)
                     check_wide_shifts(cwd, args.cc, args.sim, flags, mode)
+                    check_stable_stack(cwd, args.cc, args.sim, [*flags, mode])
                     if model != "huge":
                         check_registers(cwd, args.cc, args.sim, flags, mode)
                         check_registers(cwd, args.cc, args.sim, flags, mode, helpers=True)
@@ -547,6 +563,7 @@ def main():
                             check_banks(cwd, args.cc, args.sim, extended)
                             check_overlays(cwd, args.cc, args.sim, extended)
                             check_combined(cwd, args.cc, args.sim, extended)
+        check_stable_stack(cwd, args.cc, args.sim, ["-mmcs51", "--model-large", "--stack-auto", "--Werror"])
         check_overlay_errors(cwd, args.cc, args.sim, args.stock)
         check_bank_errors(cwd, args.cc, args.stock)
         check_named_errors(cwd, args.cc, args.stock)

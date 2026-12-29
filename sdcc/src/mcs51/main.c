@@ -53,6 +53,7 @@ static OPTION _mcs51_options[] =
     { 0, "--keil-generic-pointers", &options.keil_gptr, "use C51 generic pointers with SDCC scalar order" },
     { 0, "--keil-data", &options.keil_data, "use C51 data layout, generic pointers and matching libraries" },
     { 0, "--keil-helpers", &options.keil_helpers, "use C51 generic pointers and register slot helpers in __keil functions" },
+    { 0, "--keil-stable-stack", &options.keil_stable_stack, "use allocation order for internal stack slots" },
     { 0, "--keil-overlays", &options.keil_overlays, "allocate DATA, IDATA and XDATA locals with the link-time call graph" },
     { 0, "--function-sections", &options.function_sections, "emit a separate relocatable CODE area for each function" },
     { 0, "--keil-banks", &keilBanks, "SFR,mask,window,gates[,marker,strobe] for C51 CODE banks", CLAT_STRING },
