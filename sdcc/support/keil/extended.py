@@ -1,5 +1,6 @@
 """Cross-unit tests for the opt-in C51 assembler, linker and runtime."""
 from pathlib import Path
+import re
 import shutil
 from check import HERE, check_events, compile_objects, dump, expect, run, simulate, symbols
 
@@ -943,6 +944,79 @@ def check_forward(cwd, cc, sim):
                     expect(dump(out, 0x4280, 6), expected, name + " callback addresses")
 
 
+def check_polled(cwd, cc, sim):
+    """Poll volatile bits, then return the actual last sample and one data read."""
+    flags = ["-mmcs51", "--model-large", "--stack-auto", "--std-sdcc11", "--opt-code-size",
+             "--fomit-frame-pointer", "--function-sections", "--data-loc", "0x30", "--Werror"]
+    client = """
+extern unsigned receive(void) __keil __keil_regs(AR7);
+unsigned client(void) __keil __keil_regs(DPTR) { return receive() ^ 0x6901u; }
+"""
+    (cwd / "client.c").write_text(client)
+    for options in (["--keil-data"], ["--keil-generic-pointers"], ["--keil-data", "--no-peep"]):
+        run(cwd, cc, *flags, *options, "-c", HERE / "polled.c")
+        run(cwd, cc, *flags, *options, "-c", "client.c")
+        run(cwd, cc, *flags, *options, "-o", "app.ihx", "polled.rel", "client.rel")
+        addr = symbols(cwd)
+        stop = addr["stop"]
+        if "--no-peep" not in options:
+            data = image(cwd)
+            for name, body in (("receive", "e5 c8 20 e2 fb af eb 22"),
+                               ("receive_dptr", "e5 c8 20 e2 fb 85 eb 82 f5 83 22"),
+                               ("ready_pair", "e5 d9 30 e5 fb af eb fe 22")):
+                code = bytes.fromhex(body)
+                expect(bytes(data[addr[name]+i] for i in range(len(code))), code, name)
+
+        for bank in range(4):
+            k = bank * 8
+            for name in ("receive", "receive_dptr", "ready_pair", "resample", "other_shift", "client"):
+                initial, setup = registers(bank, stop, {5: 0x66})
+                port, samples = (0xd9, [0, 1, 0xa1]) if name == "ready_pair" else (0xc8, [4, 0x95, 0x91])
+                # Change the inputs immediately after each read. In particular, the status
+                # after the loop is distinct from the sample that allowed the loop to exit.
+                setup += ["set mem sfr 0x82 0x81 0x45", "set mem sfr 0xeb 0x36",
+                          f"break sfr r {port}", "break sfr r 0xeb", f"break {stop}", f"pc {addr[name]}"]
+                for sample in samples:
+                    setup += [f"set mem sfr {port} {sample}", "step 500"]
+                setup += [f"set mem sfr {port} 0x53", "step 500", "set mem sfr 0xeb 0x47", "step 500"]
+                reads = [port] * len(samples) + [0xeb]
+                if name == "resample":
+                    setup.append("step 500")
+                    reads.append(port)
+                out = simulate(cwd, sim, [*setup, "dump /h iram 0 31 32", "dump /h iram 68 68 1",
+                                          "dump /h sfr 128 131 4", "dump /h sfr 208 208 1",
+                                          "dump /h sfr 224 224 1"])
+                events = re.findall(r"Event .read' at sfr\[0x([0-9a-f]+)\]", out)
+                expect([int(a, 16) for a in events], reads, name + " SFR reads")
+                marker = f"Stop at 0x{stop:06x}:"
+                if marker not in out:
+                    raise AssertionError(out[-900:])
+                out = out.rsplit(marker, 1)[1]
+                regs = dump(out, 0, 32)
+                sp, lo, hi = dump(out, 128, 4)[1:]
+                expect((sp, dump(out, 208, 1)[0] & 0x18), (0x6f, k), name + " stack and PSW")
+                expect(regs[:k] + regs[k+8:], initial[:k] + initial[k+8:], name + " inactive banks")
+                if name in ("receive_dptr", "client"):
+                    value = hi << 8 | lo
+                elif name == "ready_pair":
+                    value = regs[k+6] << 8 | regs[k+7]
+                else:
+                    value = dump(out, 224, 1)[0] << 8 | regs[k+7]
+                expected = {"resample": 0x5336, "other_shift": (0x91 << 7) | 0x36, "client": 0x9136 ^ 0x6901}
+                expect(value, expected.get(name, samples[-1] << 8 | 0x36), name + " result")
+                if name == "resample":
+                    expect(dump(out, 68, 1), b"\x91", "intervening store")
+                if name == "receive" and "--no-peep" not in options:
+                    expect(regs[k:k+7], initial[k:k+7], "R0 through R6 survive")
+                    expect((hi, lo), (0x45, 0x81), "DPTR survives")
+
+    (cwd / "client.c").write_text(client.replace("(AR7)", "(BR7)"))
+    run(cwd, cc, *flags, "--keil-data", "-c", "client.c")
+    msg = run(cwd, cc, *flags, "--keil-data", "-o", "app.ihx", "polled.rel", "client.rel", reject=True)
+    if "Conflicting C51 interface for _receive" not in msg:
+        raise AssertionError(msg)
+
+
 def check_pass(cwd, cc, sim):
     """Forward the incoming tagged pointer and ACC through a direct call."""
     # Record A, R3, R2 and R1 in XDATA before destroying all active Rn,
@@ -1064,6 +1138,7 @@ def check_groups(cwd, cc, sim):
     single = {f"R{i}": [i] for i in range(8)}
     single.update({"ACC": ["a"], "B": ["b"], "DPL": ["l"], "DPH": ["h"]})
     double = {"AB": ["a", "b"], "BA": ["b", "a"], "DPTR": ["h", "l"], "BR7": ["b", 7],
+              "AR7": ["a", 7],
               "R01": [0, 1], "R21": [2, 1], "R23": [2, 3], "R45": [4, 5],
               "R47": [4, 7], "R67": [6, 7]}
     groups = {**single, **double, "R0123": [0, 1, 2, 3], "R4567": [4, 5, 6, 7]}

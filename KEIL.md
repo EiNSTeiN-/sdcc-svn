@@ -36,7 +36,7 @@ Checked items have executable tests in this branch. Unchecked items remain open.
 
 - [x] **4. [Extend Keil runtime and register conventions](#named-register-groups).** Describe additional helper interfaces, including inputs, results, clobbered registers, flags and observable memory accesses. Teach the compiler to select a matching library routine or fixed CODE entry from a typed C expression.
 
-  **Verified** with [separate definitions](sdcc/support/keil/named.c), [callers](sdcc/support/keil/adapters.c), [queue entries](sdcc/support/keil/queue.c), a callback, a bank gate and an independent fixed entry that overwrites all eight active registers. The tests cover ACC and B:A results, both long result groups, the two pointer triples, split word registers, live values across calls, preservation of selected registers and the inactive banks.
+  **Verified** with [separate definitions](sdcc/support/keil/named.c), [callers](sdcc/support/keil/adapters.c), [queue entries](sdcc/support/keil/queue.c), [polled status and data](#returning-a-polled-status-and-byte), a callback, a bank gate and an independent fixed entry that overwrites all eight active registers. The tests cover ACC and B:A results, both long result groups, the two pointer triples, split word registers, live values across calls, preservation of selected registers and the inactive banks.
 
 - [x] **5. [Allocate memory overlays for locals and parameters](#memory-overlays).** Use the call graph to share DATA, IDATA or XDATA storage between functions whose lifetimes cannot overlap. Reserve fixed objects and account for interrupts, indirect calls, recursion and reentrancy. Keep storage separate wherever safe reuse cannot be established.
 
@@ -404,7 +404,7 @@ The MCS-51 port represents both `unsigned short` and `unsigned int` as 16-bit wo
 | --- | --- |
 | Result only | `VOID` for `void` and `CY` for `__bit` |
 | One | `R0` through `R7`, `ACC` (also `A`), `B`, `DPL`, `DPH` |
-| Two | `AB`, `BA`, `BR7`, `DPTR` (DPH:DPL), `R01`, `R21`, `R23`, `R45`, `R47`, `R67` |
+| Two | `AB`, `BA`, `AR7` (ACC:R7), `BR7`, `DPTR` (DPH:DPL), `R01`, `R21`, `R23`, `R45`, `R47`, `R67` |
 | Three | `R321` or `R540` for a generic pointer, selector first |
 | Four | `R0123` or `R4567` |
 
@@ -441,6 +441,51 @@ __bit matches_saved(register volatile uint8_t first, register volatile uint8_t s
 ```
 
 The first test reads DATA 06h with `MOV A,_ready`. When it is nonzero, `MOV A,R7` reads the active register and `CJNE A,_saved_first,...` compares it with DATA 07h. If equal, the next comparison uses R5 and DATA 05h. In bank two the active bytes are 17h and 15h. In bank zero the two pairs alias. The [register tests](sdcc/support/keil/extended.py) check the gate, both mismatches, a match and the inactive banks. A routine that temporarily overwrites an active register must account for the alias before reading its fixed cell.
+
+### Returning a polled status and byte
+
+Use `AR7` for a 16-bit value with the high byte in ACC and the low byte in the active R7. The same group works for an input. For example, an SPI reader can return the status that ended the wait together with the data it read.
+
+```c
+#include <stdint.h>
+
+static volatile __sfr __at(0xc8) status_port;
+static volatile __sfr __at(0xeb) data_port;
+
+uint16_t receive(void) __keil __keil_regs(AR7)
+{
+    uint8_t status;
+    do {
+        status = status_port;
+    } while (status & 4);
+    uint8_t data = data_port;
+    return ((uint16_t)status << 8) | data;
+}
+```
+
+With `-mmcs51 --model-large --stack-auto --std-sdcc11 --opt-code-size --keil-data --fomit-frame-pointer --function-sections` the reader occupies eight bytes.
+
+```asm
+_receive:
+    mov   a,_status_port    ; e5 c8
+    jb    acc.2,_receive    ; 20 e2 fb
+    mov   r7,_data_port     ; af eb
+    ret                     ; 22
+```
+
+For status samples `95 91` followed by data `36`, the caller receives `0x9136`. The loop tests the saved sample in ACC. The final instruction before `RET` reads the data once and leaves ACC unchanged. This sequence leaves R0 through R6, B, DPTR and the register bank selection intact. Declare any preservation required by a caller explicitly with [`__preserves_regs`](#preserving-active-registers-across-queue-calls).
+
+The [test reader](sdcc/support/keil/polled.c) also works through two inline helpers. Put the named layout on the standalone function and repeat it on each prototype. With `--function-sections`, SDCC also emits separate private bodies for `static inline` definitions. Use the single function above to link just the eight-byte area. For an existing external entry, declare `extern uint16_t receive(void) __keil __keil_regs(AR7) __keil_entry(0x37d0);` and use `uint16_t sample = receive();` in the caller. The compiler can use the two bytes directly or transfer them to the caller’s result registers.
+
+| Declaration on the reader | Instructions after the status test | Bytes including loop and return |
+| --- | --- | --- |
+| `__keil __keil_regs(AR7)` | `MOV R7,_data_port`, `RET` | 8 |
+| `__keil __keil_regs(R67)` | `MOV R7,_data_port`, `MOV R6,A`, `RET` | 9 |
+| `__keil __keil_regs(DPTR)` | `MOV DPL,_data_port`, `MOV DPH,A`, `RET` | 11 |
+
+The short form requires a frameless function with a named word result, a loop testing one bit of a directly addressed byte SFR, one following byte SFR read and the unsigned shift by eight and OR. A wait for a set bit uses `JNB`. A second sample, an intervening store, a different shift or `--no-peep` keeps the general code. [Simulator tests](sdcc/support/keil/extended.py) change both SFRs after each read and check the result, read order and inactive registers in all four banks.
+
+`__keil` selects bank-relative register operations. Plain `__keil` returns a word in R6:R7. Choose `__keil __keil_regs(DPTR)` when a standalone entry needs the result in DPH:DPL. The data layout options alone leave ordinary SDCC functions free to address their statically selected bank through direct operands such as `ar5`. Review each emitted caller that inlines the expression.
 
 ### Passing a register result directly to another call
 

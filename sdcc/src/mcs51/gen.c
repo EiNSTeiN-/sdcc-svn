@@ -13182,6 +13182,104 @@ c51AccumulatorOp (int op)
     }
 }
 
+/* A polled SFR contributes the high byte of a word. Keep its last
+   sample in A through the bit test, and read the low byte exactly once
+   after the loop. Never synthesize a second status read. */
+static bool
+c51SfrByte (iCode *ic)
+{
+  operand *src, *dst;
+  if (!IS_ASSIGN_ICODE (ic))
+    return FALSE;
+  src = IC_RIGHT (ic);
+  dst = IC_RESULT (ic);
+  return IS_TRUE_SYMOP (src) && SPEC_SCLS (OP_SYM_ETYPE (src)) == S_SFR &&
+    SPEC_ABSA (OP_SYM_ETYPE (src)) && !c51AccumulatorSfr (src) &&
+    IS_CHAR (operandType (src)) && IS_UNSIGNED (operandType (src)) &&
+    IS_ITEMP (dst) && IS_CHAR (operandType (dst)) && IS_UNSIGNED (operandType (dst)) &&
+    !IS_OP_VOLATILE (dst) && bitVectnBitsOn (OP_DEFS (dst)) == 1;
+}
+
+static bool
+c51WidenByte (iCode *ic, iCode *load)
+{
+  return IS_CAST_ICODE (ic) && isOperandEqual (IC_RIGHT (ic), IC_RESULT (load)) &&
+    IS_ITEMP (IC_RESULT (ic)) && IS_INT (operandType (IC_RESULT (ic))) &&
+    IS_UNSIGNED (operandType (IC_RESULT (ic))) && operandSize (IC_RESULT (ic)) == 2;
+}
+
+static bool
+c51PolledWord (iCode *high)
+{
+  sym_link *ftype = currFunc->type;
+  const struct keil_registers *result = &keilRegisters[FUNC_KEIL_RESULT (ftype)];
+  iCode *loop = high->prev, *mask, *branch, *low, *extend, *shift, *byte, *pack, *ret, *ic;
+  int bit;
+
+  /* Match the complete function. A second return path would need the
+     normal result transfer in the shared epilogue. */
+  if (result->width != 2 || result->reg[0] == C51_ACC || !IS_INT (ftype->next) ||
+      currFunc->stack || currFunc->xstack || FUNC_HASSTACKPARM (ftype) || IFFUNC_ISCRITICAL (ftype) ||
+      !loop || loop->op != LABEL || !c51SfrByte (high))
+    return FALSE;
+  for (ic = loop->prev; ic && ic->op == LABEL; ic = ic->prev)
+    ;
+  if (!ic || ic->op != FUNCTION)
+    return FALSE;
+
+  mask = high->next;
+  if (!mask || mask->op != BITWISEAND || !isOperandEqual (IC_LEFT (mask), IC_RESULT (high)) ||
+      !IS_OP_LITERAL (IC_RIGHT (mask)) || !IS_ITEMP (IC_RESULT (mask)))
+    return FALSE;
+  bit = isLiteralBit (operandLitValueUll (IC_RIGHT (mask)));
+  branch = mask->next;
+  if (bit < 1 || bit > 8 || !branch || branch->op != IFX ||
+      !isOperandEqual (IC_COND (branch), IC_RESULT (mask)) ||
+      (IC_TRUE (branch) ? IC_TRUE (branch) : IC_FALSE (branch)) != IC_LABEL (loop))
+    return FALSE;
+
+  low = branch->next;
+  if (!c51SfrByte (low) || !c51WidenByte (low->next, high))
+    return FALSE;
+  extend = low->next;
+  shift = extend->next;
+  if (!shift || shift->op != LEFT_OP || !isOperandEqual (IC_LEFT (shift), IC_RESULT (extend)) ||
+      !IS_OP_LITERAL (IC_RIGHT (shift)) || operandLitValueUll (IC_RIGHT (shift)) != 8 ||
+      !IS_ITEMP (IC_RESULT (shift)) || operandSize (IC_RESULT (shift)) != 2)
+    return FALSE;
+  byte = shift->next;
+  if (!c51WidenByte (byte, low))
+    return FALSE;
+  pack = byte->next;
+  if (!pack || pack->op != '|' || !isOperandEqual (IC_LEFT (pack), IC_RESULT (shift)) ||
+      !isOperandEqual (IC_RIGHT (pack), IC_RESULT (byte)) || !IS_ITEMP (IC_RESULT (pack)) ||
+      operandSize (IC_RESULT (pack)) != 2)
+    return FALSE;
+  /* Inlining can leave an extra copy of the result. Only skip an
+     unsigned word temporary, never an observable assignment. */
+  ic = pack->next;
+  if (IS_ASSIGN_ICODE (ic) && isOperandEqual (IC_RIGHT (ic), IC_RESULT (pack)) &&
+      IS_ITEMP (IC_RESULT (ic)) && !IS_OP_VOLATILE (IC_RESULT (ic)) &&
+      IS_INT (operandType (IC_RESULT (ic))) && IS_UNSIGNED (operandType (IC_RESULT (ic))) &&
+      operandSize (IC_RESULT (ic)) == 2)
+    pack = ic;
+  ret = c51ReturnedValue (pack);
+  if (!ret || !ret->next->next || ret->next->next->op != ENDFUNCTION)
+    return FALSE;
+
+  emitcode ("mov", "a,%s", OP_SYMBOL (IC_RIGHT (high))->rname);
+  emitcode (IC_TRUE (branch) ? "jb" : "jnb", "acc.%d,!tlabel", bit - 1, labelKey2num (IC_LABEL (loop)->key));
+  genLine.lineElement.ic = low;
+  emitcode ("mov", "%s,%s", c51RegName[result->reg[0]], OP_SYMBOL (IC_RIGHT (low))->rname);
+  if (result->reg[1] != C51_ACC)
+    emitcode ("mov", "%s,a", c51RegName[result->reg[1]]);
+  genLine.lineElement.ic = high;
+  _G.forwardedKeilResult = TRUE;
+  for (ic = high; ic != ret->next; ic = ic->next)
+    ic->generated = 1;
+  return TRUE;
+}
+
 /* field |= ACC, field &= ACC and field ^= ACC each have a single
    direct instruction. Require the exact same DATA byte on both sides
    and a discarded result, so the mask remains in A. */
@@ -14006,6 +14104,10 @@ gen51Code (iCode * lic)
          this has already been generated then
          do nothing */
       if (resultRemat (ic) || ic->generated)
+        continue;
+
+      if (ic->op == '=' && currFunc && FUNC_KEIL_RESULT (currFunc->type) &&
+          !options.nopeep && c51PolledWord (ic))
         continue;
 
       if (options.keil_data && !options.nopeep &&
