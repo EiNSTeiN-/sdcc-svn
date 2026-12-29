@@ -862,6 +862,15 @@ aopForRemat (symbol * sym)
          linker's page byte is not part of a C51 one-byte pointer. */
       aop->aopu.aop_immd.zero_extend = options.keil_gptr && DCL_TYPE (from_type) == PPOINTER;
       ptr_type = pointerTypeToGPByte (DCL_TYPE (from_type), from_name, sym->name);
+      /* A direct pointer cast includes the active XDATA tag. An
+         intervening unsigned word cast explicitly discarded it. */
+      if (options.keil_xdata_addresses && IS_FARPTR (from_type) &&
+          IS_INT (sym->type) && IS_UNSIGNED (sym->type) && getSize (sym->type) == 4 &&
+          !aop->aopu.aop_immd.packed_word)
+        {
+          aop->aopu.aop_immd.packed_word = true;
+          aop->aopu.aop_immd.high_word = ptr_type;
+        }
       dbuf_init (&dbuf, 128);
       dbuf_tprintf (&dbuf, "#!constbyte", ptr_type);
       aop->aopu.aop_immd.aop_immd2 = dbuf_detach_c_str (&dbuf);
@@ -3503,6 +3512,22 @@ c51TransferResult (sym_link *ftype, bool publish)
       emitcode ("mov", "r%d,%s", C51_REG (lsb, i), c51RegName[g->reg[i]]);
 }
 
+static bool
+c51PackedImmediate (operand *op)
+{
+  return AOP_TYPE (op) == AOP_IMMD && AOP (op)->aopu.aop_immd.packed_word;
+}
+
+/* Load an ordinary first argument or return value. Keep the linked
+   address in one relocation and supply the upper word separately. */
+static void
+c51LoadPackedAddress (operand *op)
+{
+  loadDptrFromOperand (op, FALSE);
+  emitcode ("mov", "b,%s", aopGet (op, 2, FALSE, FALSE));
+  emitcode ("mov", "a,%s", aopGet (op, 3, FALSE, FALSE));
+}
+
 /*-----------------------------------------------------------------*/
 /* genSend - gen code for SEND                                     */
 /*-----------------------------------------------------------------*/
@@ -3574,7 +3599,9 @@ genSend (set * sendSet)
 
           if (sic->argreg == 1)
             {
-              if (AOP_TYPE (IC_LEFT (sic)) != AOP_DPTR)
+              if (c51PackedImmediate (IC_LEFT (sic)))
+                c51LoadPackedAddress (IC_LEFT (sic));
+              else if (AOP_TYPE (IC_LEFT (sic)) != AOP_DPTR)
                 {
                   bool pushedA = FALSE;
                   while (size--)
@@ -5744,6 +5771,8 @@ genRet (iCode * ic, operand *value)
     loadDptrFromOperand (value, FALSE);
   else if (FUNC_ISKEIL (_G.currentFunc->type))
     c51SendOne (value, c51ResultReg (_G.currentFunc->type->next));
+  else if (c51PackedImmediate (value))
+    c51LoadPackedAddress (value);
   else
     {
       while (size--)
@@ -8807,8 +8836,7 @@ genOr (iCode * ic, iCode * ifx)
     {
       for (; size--; offset++)
         {
-          if (AOP_TYPE (right) == AOP_LIT ||
-              (AOP_TYPE (right) == AOP_IMMD && AOP (right)->aopu.aop_immd.packed_word))
+          if (AOP_TYPE (right) == AOP_LIT || c51PackedImmediate (right))
             {
               /* A relocated low byte cannot be folded to zero or 0xff. */
               if (AOP_TYPE (right) == AOP_LIT)
@@ -13567,52 +13595,6 @@ c51ReturnOf (iCode *ic, operand *op)
   return ic && ic->op == RETURN && IC_LEFT (ic) && isOperandEqual (IC_LEFT (ic), op);
 }
 
-static bool
-c51PackedTemp (operand *op)
-{
-  return IS_ITEMP (op) && !IS_OP_VOLATILE (op) && IS_INT (operandType (op)) &&
-    IS_UNSIGNED (operandType (op)) && operandSize (op) == 4 &&
-    bitVectnBitsOn (OP_DEFS (op)) == 1 && bitVectnBitsOn (OP_USES (op)) == 1;
-}
-
-/* A zero-extended XDATA address and a constant high word occupy
-   disjoint bits. Keep the low word as one linker relocation, so a
-   field offset crossing a page cannot affect the constant in B and A. */
-static bool
-c51PackedXdataReturn (iCode *cast)
-{
-  operand *word = IC_RIGHT (cast), *wide = IC_RESULT (cast);
-  iCode *def, *pack = cast->next;
-  sym_link *type = currFunc->type;
-  unsigned long bits;
-
-  if (FUNC_ISKEIL (type) || FUNC_ISNAKED (type) || FUNC_ISISR (type) ||
-      !IS_INT (type->next) || !IS_UNSIGNED (type->next) || getSize (type->next) != 4 ||
-      !c51WordTemp (word) || !c51Immediate (word) || !c51PackedTemp (wide))
-    return FALSE;
-
-  def = OP_SYMBOL (word)->rematiCode;
-  if (!IS_CAST_ICODE (def) || !IS_FARPTR (operandType (IC_RIGHT (def))) ||
-      !pack || pack->generated || (pack->op != '+' && pack->op != '|') ||
-      !isOperandEqual (IC_LEFT (pack), wide) || !isOperandLiteral (IC_RIGHT (pack)) ||
-      !c51PackedTemp (IC_RESULT (pack)) || !c51ReturnOf (pack->next, IC_RESULT (pack)) ||
-      pack->next->generated)
-    return FALSE;
-
-  bits = operandLitValueUll (IC_RIGHT (pack));
-  if (bits & 0xffff)
-    return FALSE;
-
-  aopOp (word, cast, FALSE);
-  loadDptrFromOperand (word, FALSE);
-  freeAsmop (word, NULL, cast, TRUE);
-  emitcode ("mov", "b,#!constbyte", (unsigned)(bits >> 16) & 0xff);
-  emitcode ("mov", "a,#!constbyte", (unsigned)(bits >> 24) & 0xff);
-  genRet (pack->next, NULL);
-  pack->generated = pack->next->generated = 1;
-  return TRUE;
-}
-
 /* A cast to (const volatile) void * within the same address space
    changes neither the register representation nor the memory traffic. */
 static bool
@@ -14697,9 +14679,6 @@ gen51Code (iCode * lic)
          this has already been generated then
          do nothing */
       if (resultRemat (ic) || ic->generated)
-        continue;
-
-      if (options.keil_xdata_addresses && currFunc && ic->op == CAST && c51PackedXdataReturn (ic))
         continue;
 
       if (ic->op == '=' && currFunc && FUNC_KEIL_RESULT (currFunc->type) &&

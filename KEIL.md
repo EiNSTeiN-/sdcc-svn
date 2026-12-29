@@ -288,6 +288,39 @@ The linker sets both DPTR operands to `0x4301`. Relinking the same caller with t
 
 This option lets the register allocator recreate a known XDATA symbol plus a constant offset at each use after conversion to an unsigned 16-bit word. It requires a temporary with one definition whose own address has not been taken. Stack addresses, runtime pointer loads and conversions through other address spaces retain the usual code generation. The option leaves the calling convention, pointer tags, data order and libraries unchanged. It can be enabled for a single translation unit in any of the three layouts. Recheck code placement when adopting it.
 
+#### Passing a packed XDATA address as an integer
+
+For a pointer parameter, pass `&queue[1].packet` directly. For an existing **unsigned 32-bit integer** interface, use the cast that describes the value the callee expects. With `--keil-xdata-addresses` the [caller](sdcc/support/keil/addresses.c) can keep the address symbolic through the cast.
+
+```c
+void accept_source(uint32_t source);
+
+void send_source(void)
+{
+    accept_source((uint32_t)&queue[1].packet);
+}
+
+uint32_t packet_word(void)
+{
+    return (uint32_t)(uint16_t)&queue[1].packet;
+}
+```
+
+With the same large stack-auto flags and `--keil-generic-pointers` or `--keil-data`, the first function takes ten bytes. The ordinary SDCC parameter registers are DPTR for the address, B for the selector and A for the high byte.
+
+```asm
+mov   dptr,#(_queue + 0x0005)
+mov   b,#0x01
+clr   a
+ljmp  _accept_source
+```
+
+A direct return of the same integer ends with `ret` in place of `ljmp` and takes eight bytes. For `queue` linked at `0x42fc`, the packed value is `0x00014301UL`. Casting through `uint16_t` first deliberately drops the selector, so `packet_word` returns `0x00004301UL`. With the ordinary SDCC pointer layout both casts give `0x00004301UL`. The optimization flag alone leaves the pointer layout unchanged.
+
+The [IDATA store test](sdcc/support/keil/addresses.c) also writes the two forms directly through an internal RAM pointer. In a unit that already uses C51 generic pointers, `p->source = (uint32_t)&queue[1].packet;` supplies the same four bytes as the explicit selector in the [transfer example](#storing-a-packed-address-in-idata). With ordinary SDCC pointers, retain an explicit upper word when the integer format requires it. Only enable a C51 pointer layout on a compatible object and library boundary.
+
+The short form needs a known XDATA symbol and a single-use unsigned long consumed immediately by a direct first-register argument, an ordinary return or an IDATA store. A constant high word over a zero-extended address can use the same path. Loaded pointers, signed extensions, intervening memory-space conversions and `__keil` register calls retain their existing handling.
+
 #### Returning two addresses in a 32-bit value
 
 Some interfaces return a storage address in the high word and an XDATA address in the low word. With the same option and ordinary SDCC return convention, the [packet example](sdcc/support/keil/addresses.c) keeps both addresses visible in C.

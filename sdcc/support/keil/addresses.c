@@ -71,3 +71,29 @@ uint32_t add_transfer(uint16_t destination)
 {
     return ((uint32_t)destination << 16) + (uint16_t)&queue[1].packet;
 }
+
+uint32_t packet_source(void)
+{
+    return (uint32_t)&queue[1].packet;
+}
+
+uint32_t packet_word(void)
+{
+    return (uint32_t)(uint16_t)&queue[1].packet;
+}
+
+void send_source(void)
+{
+    accept_source((uint32_t)&queue[1].packet);
+}
+
+void send_pair(void)
+{
+    accept_source(0x81230000UL | (uint16_t)&queue[1].packet.low);
+}
+
+void store_sources(uint32_t __idata *p)
+{
+    p[0] = (uint32_t)&queue[1].packet;
+    p[1] = (uint32_t)(uint16_t)&queue[1].packet.low;
+}

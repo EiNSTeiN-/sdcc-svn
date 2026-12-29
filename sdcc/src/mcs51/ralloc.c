@@ -3137,18 +3137,58 @@ c51PackCallback (iCode *send, eBBlock *block)
   hTabDeleteItem (&iCodehTab, def->key, def, DELETE_ITEM, NULL);
 }
 
-/* The register allocator already knows how to recreate a symbol plus
-   a constant offset. A cast to an unsigned XDATA address word preserves
-   both bytes. Keep intervening address-space conversions out of this
-   case, since they can truncate an address or change a pointer tag. */
 static bool
-c51XdataAddressWord (iCode *ic, sym_link *from_type, sym_link *to_type)
+c51SingleUnsigned (operand *op, unsigned size)
+{
+  return IS_ITEMP (op) && !IS_OP_VOLATILE (op) && !OP_SYMBOL (op)->addrtaken &&
+    IS_INT (operandType (op)) && IS_UNSIGNED (operandType (op)) && operandSize (op) == size &&
+    bitVectnBitsOn (OP_DEFS (op)) == 1 && bitVectnBitsOn (OP_USES (op)) == 1;
+}
+
+/* Only the next use can consume a single-use unsigned long directly. Keep
+   integer operations and the C51 register calling convention on their
+   normal paths. */
+static bool
+c51PackedUse (iCode *def)
+{
+  iCode *use = def->next;
+  operand *value = IC_RESULT (def);
+
+  if (!use || use->generated)
+    return false;
+
+  if (POINTER_SET (use))
+    {
+      sym_link *ptr = operandType (IC_RESULT (use));
+      /* The pointer to a first member may still have the enclosing
+         structure type. genNearPointerSet takes its width from the value. */
+      return IS_PTR (ptr) && DCL_TYPE (ptr) == IPOINTER && !IS_BITFIELD (getSpec (ptr->next)) &&
+        isOperandEqual (IC_RIGHT (use), value) && operandSize (IC_RIGHT (use)) == 4;
+    }
+
+  if (use->op == RETURN && currFunc)
+    {
+      sym_link *type = currFunc->type;
+      return !FUNC_ISKEIL (type) && !FUNC_ISNAKED (type) && !FUNC_ISISR (type) &&
+        IS_INT (type->next) && IS_UNSIGNED (type->next) && getSize (type->next) == 4 &&
+        IC_LEFT (use) && isOperandEqual (IC_LEFT (use), value);
+    }
+
+  return use->op == SEND && use->argreg == 1 && isOperandEqual (IC_LEFT (use), value) &&
+    use->next && use->next->op == CALL && !FUNC_ISKEIL (operandType (IC_LEFT (use->next)));
+}
+
+/* A cast to a word keeps the two address bytes. A direct cast to
+   unsigned long also preserves the active generic pointer tag. Reject
+   intervening pointer conversions which may change or truncate it. */
+static bool
+c51XdataAddressCast (iCode *ic, sym_link *from_type, sym_link *to_type)
 {
   iCode *def;
 
   if (!IS_FARPTR (from_type) || !IS_INT (to_type) || !IS_UNSIGNED (to_type) ||
-      getSize (to_type) != 2 || !IS_ITEMP (IC_RESULT (ic)) ||
-      isOperandVolatile (IC_RESULT (ic), TRUE))
+      !IS_ITEMP (IC_RESULT (ic)) || isOperandVolatile (IC_RESULT (ic), TRUE) ||
+      (getSize (to_type) != 2 && (!c51SingleUnsigned (IC_RESULT (ic), 4) || !c51PackedUse (ic))))
     return false;
 
   def = OP_SYMBOL (IC_RIGHT (ic))->rematiCode;
@@ -3158,32 +3198,27 @@ c51XdataAddressWord (iCode *ic, sym_link *from_type, sym_link *to_type)
   return def && def->op == ADDRESS_OF && IS_FARPTR (operandType (IC_RESULT (def)));
 }
 
-static bool
-c51SingleUnsigned (operand *op, unsigned size)
-{
-  return IS_ITEMP (op) && !IS_OP_VOLATILE (op) && !OP_SYMBOL (op)->addrtaken &&
-    IS_INT (operandType (op)) && IS_UNSIGNED (operandType (op)) && operandSize (op) == size &&
-    bitVectnBitsOn (OP_DEFS (op)) == 1 && bitVectnBitsOn (OP_USES (op)) == 1;
-}
-
 /* Preserve a symbolic low word until its one use. For a run-time
    high word this frees the register quartet needed by the shift.
    An immediate high word can travel with the address directly to
-   an IDATA store. In either case the words occupy disjoint bits,
+   a store, argument or return. The words occupy disjoint bits,
    so addition needs no carry and can use the same OR instructions. */
 static bool
 c51PackedAddress (iCode *cast)
 {
-  iCode *pack = cast->next, *def, *store;
+  iCode *pack = cast->next, *def;
   operand *word = IC_RIGHT (cast), *wide = IC_RESULT (cast), *high;
-  sym_link *ptr;
 
-  if (!pack || (pack->op != '|' && pack->op != '+') || !c51SingleUnsigned (word, 2) ||
-      !c51SingleUnsigned (wide, 4) || !c51SingleUnsigned (IC_RESULT (pack), 4))
+  if (!c51SingleUnsigned (word, 2) || !c51SingleUnsigned (wide, 4))
     return false;
 
   def = OP_SYMBOL (word)->rematiCode;
   if (!IS_CAST_ICODE (def) || !IS_FARPTR (operandType (IC_RIGHT (def))))
+    return false;
+
+  if (c51PackedUse (cast))
+    return true;
+  if (!pack || (pack->op != '|' && pack->op != '+') || !c51SingleUnsigned (IC_RESULT (pack), 4))
     return false;
 
   if (isOperandEqual (IC_RIGHT (pack), wide))
@@ -3199,16 +3234,8 @@ c51PackedAddress (iCode *cast)
       return true;
     }
 
-  store = pack->next;
   if (!isOperandEqual (IC_LEFT (pack), wide) || !isOperandLiteral (IC_RIGHT (pack)) ||
-      (operandLitValueUll (IC_RIGHT (pack)) & 0xffff) || !POINTER_SET (store) ||
-      !isOperandEqual (IC_RIGHT (store), IC_RESULT (pack)))
-    return false;
-  ptr = operandType (IC_RESULT (store));
-  /* For a first member the destination can still be a pointer to
-     the enclosing struct. genNearPointerSet takes its width from the value. */
-  if (!IS_PTR (ptr) || DCL_TYPE (ptr) != IPOINTER || IS_BITFIELD (getSpec (ptr->next)) ||
-      operandSize (IC_RIGHT (store)) != 4)
+      (operandLitValueUll (IC_RIGHT (pack)) & 0xffff) || !c51PackedUse (pack))
     return false;
 
   pack->op = '|';
@@ -3316,7 +3343,7 @@ packRegisters (eBBlock ** ebpp, int blockno)
         }
 
       /* Carry rematerialization through pointer casts and, when
-         requested, through a cast to an XDATA address word. */
+         requested, through integer casts of XDATA addresses. */
       if (ic->op == CAST &&
           IS_SYMOP (IC_RIGHT (ic)) &&
           OP_SYMBOL (IC_RIGHT (ic))->remat &&
@@ -3327,7 +3354,7 @@ packRegisters (eBBlock ** ebpp, int blockno)
           sym_link *from_type = operandType (IC_RIGHT (ic));
           if ((IS_PTR (to_type) && IS_PTR (from_type))
               || (options.keil_xdata_addresses &&
-                  (c51XdataAddressWord (ic, from_type, to_type) || c51PackedAddress (ic))))
+                  (c51XdataAddressCast (ic, from_type, to_type) || c51PackedAddress (ic))))
             {
               OP_SYMBOL (IC_RESULT (ic))->remat = 1;
               OP_SYMBOL (IC_RESULT (ic))->rematiCode = ic;

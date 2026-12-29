@@ -1680,10 +1680,15 @@ def check_xdata_addresses(cwd, cc, sim, flags):
                "store a constant high word plus a linked address")
         expect(len(re.findall(r"mov\s+@r[01],#.*_queue", stores)), 4,
                "store the packed address and pointer directly through IDATA")
+        rest, tail = rest.split("_packet_source:")
+        direct = tail.split("_store_sources:")[1]
+        expect(len(re.findall(r"mov\s+@r[01],#.*_queue", direct)), 4,
+               "store a tagged pointer and a plain word directly through IDATA")
         for code in rest.split("_add_transfer:"):
             expect(len(re.findall(r"orl\s+ar[0-7],#.*_queue", code)), 2,
                    "merge only the relocated low word with the runtime high word")
     order = "big" if "--keil-data" in flags else "little"
+    tag = int(any(mode in flags for mode in ("--keil-generic-pointers", "--keil-data", "--keil-helpers")))
     for base in (0x42fc, 0xfff8):
         run(cwd, cc, *flags, f"-DQUEUE_BASE={base}", "-c", HERE / "address_owner.c")
         run(cwd, cc, *flags, "-o", "app.ihx", "address_owner.rel", "addresses.rel")
@@ -1696,10 +1701,22 @@ def check_xdata_addresses(cwd, cc, sim, flags):
                 expect(bytes(code[start + i] for i in range(9)),
                        bytes([0x90, low >> 8, low & 255, 0x75, 0xf0, high & 255, 0x74, high >> 8, 0x22]),
                        f"{name} returns the relocated word in DPTR and constants in B and A")
+            for name in ("packet_source", "packet_word", "send_source", "send_pair"):
+                low = base + (7 if name == "send_pair" else 5)
+                start = addr[name]
+                expect(bytes(code[start + i] for i in range(3)), bytes([0x90, low >> 8, low & 255]),
+                       name + " loads the linked word into DPTR")
+            if tag and "--no-peep" not in flags:
+                prefix = b"\x90" + (base + 5).to_bytes(2, "big") + bytes.fromhex("75 f0 01 e4")
+                jump = b"\x02" + addr["accept_source"].to_bytes(2, "big")
+                for name, tail in (("packet_source", b"\x22"), ("send_source", jump)):
+                    expect(bytes(code[addr[name] + i] for i in range(len(prefix + tail))), prefix + tail,
+                           name + " uses the same DPTR, B and A for a packed argument and return")
         out = simulate(cwd, sim, [f"break {addr['stop']}", "step 50000",
                                   "dump /h xram 0x5100 0x510f 16", "dump /h xram 0x5110 0x511f 16",
                                   "dump /h xram 0x5120 0x5123 4", "dump /h xram 0x5124 0x512b 8",
-                                  "dump /h iram 0xa0 0xa7 8", "dump /h iram 0xa8 0xaf 8"])
+                                  "dump /h iram 0xa0 0xa7 8", "dump /h iram 0xa8 0xaf 8",
+                                  "dump /h xram 0x5130 0x513f 16", "dump /h iram 0xb0 0xb7 8"])
         expected = b"".join(((base + i) & 0xffff).to_bytes(2, order)
                             for i in (5, 5, 0, 2, 7, 5 + 0x1234, 0, 7))
         expect(dump(out, 0x5100, 16), expected, "XDATA address words")
@@ -1714,6 +1731,12 @@ def check_xdata_addresses(cwd, cc, sim, flags):
                (0x12340001 + base + 7).to_bytes(4, order), "IDATA with and without carry")
         expect(dump(out, 0x5124, 8), (0x81fe0000 | (base + 7)).to_bytes(4, order) +
                (0xffff0000 + base + 5).to_bytes(4, order), "runtime high word and linked low word")
+        source = (tag << 16) | (base + 5)
+        values = (source, base + 5, source, 0x81230000 | (base + 7))
+        expect(dump(out, 0x5130, 16), b"".join(x.to_bytes(4, order) for x in values),
+               "selector, explicit truncation, direct argument and constant high word")
+        expect(dump(out, 0xb0, 8), source.to_bytes(4, order) + (base + 7).to_bytes(4, order),
+               "direct cast and explicit truncation in IDATA")
         # Only the final dereference may touch the packet itself.
         cursor = [(op, 0x5120 + offset) for op in ("write", "read") for offset in (0, 1)]
         check_events(cwd, sim, addr["select_packet"], addr["stop"],

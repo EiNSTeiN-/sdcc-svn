@@ -5,8 +5,15 @@ volatile __xdata __at(QUEUE_BASE) Message queue[2];
 volatile __xdata __at(0x5100) uint16_t addresses[8];
 static volatile __xdata __at(0x5110) uint32_t packed[4];
 static volatile __xdata __at(0x5124) uint32_t selected[2];
+static volatile __xdata __at(0x5130) uint32_t sources[4];
+static __idata __at(0xb0) uint32_t stored[2];
 static __idata __at(0xa0) Transfer transfer;
 static __idata __at(0xa8) uint32_t words[2];
+
+void accept_source(uint32_t source)
+{
+    sources[3] = source;
+}
 
 void load_slot(uint16_t slot)
 {
@@ -37,5 +44,11 @@ void main(void)
     transfer_words(words);
     selected[0] = select_transfer(0x81fe);
     selected[1] = add_transfer(0xffff);
+    sources[0] = packet_source();
+    sources[1] = packet_word();
+    send_source();
+    sources[2] = sources[3];
+    send_pair();
+    store_sources(stored);
     stop();
 }
