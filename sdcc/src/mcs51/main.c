@@ -55,7 +55,7 @@ static OPTION _mcs51_options[] =
     { 0, "--keil-helpers", &options.keil_helpers, "use C51 generic pointers and register slot helpers in __keil functions" },
     { 0, "--keil-active-bank", &options.keil_active_bank, "use the active register bank with the SDCC calling convention" },
     { 0, "--keil-stable-stack", &options.keil_stable_stack, "use allocation order for internal stack slots" },
-    { 0, "--keil-xdata-addresses", &options.keil_xdata_addresses, "use symbolic XDATA addresses for unsigned 16-bit slots" },
+    { 0, "--keil-xdata-addresses", &options.keil_xdata_addresses, "keep symbolic XDATA addresses in unsigned 16-bit slots and packed returns" },
     { 0, "--keil-overlays", &options.keil_overlays, "allocate DATA, IDATA and XDATA locals with the link-time call graph" },
     { 0, "--function-sections", &options.function_sections, "emit a separate relocatable CODE area for each function" },
     { 0, "--keil-banks", &keilBanks, "SFR,mask,window,gates[,marker,strobe] for C51 CODE banks", CLAT_STRING },

@@ -28,3 +28,23 @@ void probe_fields(void)
     addresses[7] = (uint16_t)cursor;
     observed = *cursor;
 }
+
+uint32_t packet_address(void)
+{
+    return ((uint32_t)0x126a << 16) + (uint16_t)&queue[1].packet;
+}
+
+uint32_t queue_address(void)
+{
+    return (uint16_t)&queue[0] | 0xa5d30000UL;
+}
+
+uint32_t address_with_carry(void)
+{
+    return 0x12340001UL + (uint16_t)&queue[1].packet.low;
+}
+
+uint32_t signed_address(void)
+{
+    return 0x65430000UL + (int16_t)&queue[1].packet;
+}

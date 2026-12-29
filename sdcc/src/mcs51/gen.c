@@ -13550,6 +13550,52 @@ c51ReturnOf (iCode *ic, operand *op)
   return ic && ic->op == RETURN && IC_LEFT (ic) && isOperandEqual (IC_LEFT (ic), op);
 }
 
+static bool
+c51PackedTemp (operand *op)
+{
+  return IS_ITEMP (op) && !IS_OP_VOLATILE (op) && IS_INT (operandType (op)) &&
+    IS_UNSIGNED (operandType (op)) && operandSize (op) == 4 &&
+    bitVectnBitsOn (OP_DEFS (op)) == 1 && bitVectnBitsOn (OP_USES (op)) == 1;
+}
+
+/* A zero-extended XDATA address and a constant high word occupy
+   disjoint bits. Keep the low word as one linker relocation, so a
+   field offset crossing a page cannot affect the constant in B and A. */
+static bool
+c51PackedXdataReturn (iCode *cast)
+{
+  operand *word = IC_RIGHT (cast), *wide = IC_RESULT (cast);
+  iCode *def, *pack = cast->next;
+  sym_link *type = currFunc->type;
+  unsigned long bits;
+
+  if (FUNC_ISKEIL (type) || FUNC_ISNAKED (type) || FUNC_ISISR (type) ||
+      !IS_INT (type->next) || !IS_UNSIGNED (type->next) || getSize (type->next) != 4 ||
+      !c51WordTemp (word) || !c51Immediate (word) || !c51PackedTemp (wide))
+    return FALSE;
+
+  def = OP_SYMBOL (word)->rematiCode;
+  if (!IS_CAST_ICODE (def) || !IS_FARPTR (operandType (IC_RIGHT (def))) ||
+      !pack || pack->generated || (pack->op != '+' && pack->op != '|') ||
+      !isOperandEqual (IC_LEFT (pack), wide) || !isOperandLiteral (IC_RIGHT (pack)) ||
+      !c51PackedTemp (IC_RESULT (pack)) || !c51ReturnOf (pack->next, IC_RESULT (pack)) ||
+      pack->next->generated)
+    return FALSE;
+
+  bits = operandLitValueUll (IC_RIGHT (pack));
+  if (bits & 0xffff)
+    return FALSE;
+
+  aopOp (word, cast, FALSE);
+  loadDptrFromOperand (word, FALSE);
+  freeAsmop (word, NULL, cast, TRUE);
+  emitcode ("mov", "b,#!constbyte", (unsigned)(bits >> 16) & 0xff);
+  emitcode ("mov", "a,#!constbyte", (unsigned)(bits >> 24) & 0xff);
+  genRet (pack->next, NULL);
+  pack->generated = pack->next->generated = 1;
+  return TRUE;
+}
+
 /* A cast to (const volatile) void * within the same address space
    changes neither the register representation nor the memory traffic. */
 static bool
@@ -14634,6 +14680,9 @@ gen51Code (iCode * lic)
          this has already been generated then
          do nothing */
       if (resultRemat (ic) || ic->generated)
+        continue;
+
+      if (options.keil_xdata_addresses && currFunc && ic->op == CAST && c51PackedXdataReturn (ic))
         continue;
 
       if (ic->op == '=' && currFunc && FUNC_KEIL_RESULT (currFunc->type) &&

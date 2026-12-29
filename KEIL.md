@@ -288,6 +288,30 @@ The linker sets both DPTR operands to `0x4301`. Relinking the same caller with t
 
 This option lets the register allocator recreate a known XDATA symbol plus a constant offset at each use after conversion to an unsigned 16-bit word. It requires a temporary with one definition whose own address has not been taken. Stack addresses, runtime pointer loads and conversions through other address spaces retain the usual code generation. The option leaves the calling convention, pointer tags, data order and libraries unchanged. It can be enabled for a single translation unit in any of the three layouts. Recheck code placement when adopting it.
 
+#### Returning two addresses in a 32-bit value
+
+Some interfaces return a storage address in the high word and an XDATA address in the low word. With the same option and ordinary SDCC return convention, the [packet example](sdcc/support/keil/addresses.c) keeps both addresses visible in C.
+
+```c
+uint32_t packet_address(void)
+{
+    return ((uint32_t)0x126a << 16) + (uint16_t)&queue[1].packet;
+}
+```
+
+The unsigned cast keeps only the two address bytes. The storage address is independent of the memory-space selector. Since the two words have no bits in common, either `+` or `|` can put them together. For the large stack-auto build above, SDCC emits nine bytes.
+
+```asm
+mov   dptr,#(_queue + 0x0005)
+mov   b,#0x6a
+mov   a,#0x12
+ret
+```
+
+The linker applies one 16-bit relocation. Placing `queue` at `0x42fc` gives `90 43 01 75 f0 6a 74 12 22` and returns `0x126a4301`. Moving it to `0xfff8` changes only DPTR and returns `0x126afffd`.
+
+The short sequence requires a direct unsigned 32-bit return, a known XDATA address widened from an unsigned 16-bit word and a constant with its low 16 bits clear. Each intermediate 32-bit value must have a single use. A nonzero low part can carry into the high word. For example, the [link and simulator checks](sdcc/support/keil/extended.py) add `0x12340001UL` to the address of the last byte at `0xffff` and require `0x12350000`. Signed extension, runtime addresses and `__keil` register returns keep their usual lowering.
+
 ## Word fields and callbacks
 
 ```c

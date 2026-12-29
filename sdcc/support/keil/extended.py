@@ -1676,11 +1676,23 @@ def check_xdata_addresses(cwd, cc, sim, flags):
         run(cwd, cc, *flags, "-o", "app.ihx", "address_owner.rel", "addresses.rel")
         addr = symbols(cwd)
         expect(addr["queue"], base, "XDATA owner placement")
+        if "--model-large" in flags and "--stack-auto" in flags:
+            code = image(cwd)
+            for name, low, high in (("packet_address", base + 5, 0x126a), ("queue_address", base, 0xa5d3)):
+                start = addr[name]
+                expect(bytes(code[start + i] for i in range(9)),
+                       bytes([0x90, low >> 8, low & 255, 0x75, 0xf0, high & 255, 0x74, high >> 8, 0x22]),
+                       f"{name} returns the relocated word in DPTR and constants in B and A")
         out = simulate(cwd, sim, [f"break {addr['stop']}", "step 50000",
-                                  "dump /h xram 0x5100 0x510f 16", "dump /h xram 0x5120 0x5123 4"])
+                                  "dump /h xram 0x5100 0x510f 16", "dump /h xram 0x5110 0x511f 16",
+                                  "dump /h xram 0x5120 0x5123 4"])
         expected = b"".join(((base + i) & 0xffff).to_bytes(2, order)
                             for i in (5, 5, 0, 2, 7, 5 + 0x1234, 0, 7))
         expect(dump(out, 0x5100, 16), expected, "XDATA address words")
+        signed = base + 5 if base + 5 < 0x8000 else base + 5 - 0x10000
+        packed = (0x126a0000 + base + 5, 0xa5d30000 | base, 0x12340001 + base + 7, 0x65430000 + signed)
+        expect(dump(out, 0x5110, 16), b"".join(x.to_bytes(4, order) for x in packed),
+               "packed addresses, carry from the low word and sign extension")
         expect(dump(out, 0x5120, 4), (base + 7).to_bytes(2, order) + b"\x01\xa5", "volatile cursor")
         # Only the final dereference may touch the packet itself.
         cursor = [(op, 0x5120 + offset) for op in ("write", "read") for offset in (0, 1)]
