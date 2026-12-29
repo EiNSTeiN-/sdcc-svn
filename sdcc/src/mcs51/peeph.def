@@ -1552,25 +1552,28 @@ replace {
 	mov	dptr,#0x%2%1
 }
 
-// saving 3 byte, 2 cycles. Probably obsoleted by 182.b
+// Only combine literal low bytes here and in 182.d. A byte
+// relocation can be a PDATA offset on a nonzero page. Reusing
+// its full symbol or masking a relocation would lose that fact.
+// A matched pair from the same full address is handled by 182.a.
 replace {
-	mov	dpl,#%1
+	mov	dpl,#0x%1
 	mov	dph,#%2
 } by {
 	;	Peephole 182.c	used 16 bit load of dptr
-	mov	dptr,#(((%2)<<8) + %1)
-} if canCombineDptr(%1)
+	mov	dptr,#(((%2)<<8) + 0x%1)
+}
 
 // applies to return 0.0; in f.e. sincosf.c
 replace {
-	mov	dpl,#%1
+	mov	dpl,#0x%1
 	clr	a
 	mov	dph,a
 } by {
 	;	Peephole 182.d	used 16 bit load of dptr
-	mov	dptr,#(%1&0x00ff)
+	mov	dptr,#(0x%1&0x00ff)
 	clr	a
-} if canCombineDptr(%1)
+}
 
 replace {
 	anl	%1,#%2

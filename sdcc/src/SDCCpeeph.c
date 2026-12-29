@@ -1813,14 +1813,6 @@ FBYNAME (operandsLiteral)
   return true;
 }
 
-/* A low-byte C51 relocation can denote just the offset of a
-   paged object. Combining it with an unrelated high byte would
-   silently bring the page back or require a masked relocation. */
-FBYNAME (canCombineDptr)
-{
-  return !options.keil_gptr || operandsLiteral (vars, currPl, endPl, head, cmdLine);
-}
-
 /*-----------------------------------------------------------------*/
 /* strIsLiteralOrSymbol - returns true if the parameter is a       */
 /* literal or compiler symbol                                      */
@@ -2384,9 +2376,6 @@ ftab[] =                                            // sorted on the number of t
   },
   {
     "operandsLiteral", operandsLiteral              // 6
-  },
-  {
-    "canCombineDptr", canCombineDptr
   },
   {
     "operandsLitOrSym", operandsLitOrSym
