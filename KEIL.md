@@ -36,7 +36,7 @@ Checked items have executable tests in this branch. Unchecked items remain open.
 
 - [x] **4. [Extend Keil runtime and register conventions](#named-register-groups).** Describe additional helper interfaces, including inputs, results, clobbered registers, flags and observable memory accesses. Teach the compiler to select a matching library routine or fixed CODE entry from a typed C expression.
 
-  **Verified** with [separate definitions](sdcc/support/keil/named.c), [callers](sdcc/support/keil/adapters.c), [queue entries](sdcc/support/keil/queue.c), [polled status and data](#returning-a-polled-status-and-byte), [indexed XDATA addresses](#returning-an-indexed-xdata-address), a callback, a bank gate and an independent fixed entry that overwrites all eight active registers. The tests cover ACC and B:A results, both long result groups, the two pointer triples, split word registers, live values across calls, preservation of selected registers and the inactive banks.
+  **Verified** with [separate definitions](sdcc/support/keil/named.c), [callers](sdcc/support/keil/adapters.c), [queue entries](sdcc/support/keil/queue.c), [polled status and data](#returning-a-polled-status-and-byte), [indexed XDATA addresses](#returning-an-indexed-xdata-address), [byte arithmetic](#computing-a-byte-result-in-the-active-register-bank), [integer helpers](#using-sdcc-helpers-from-a-nonzero-register-bank), a callback, a bank gate and an independent fixed entry that overwrites all eight active registers. The tests cover ACC and B:A results, both long result groups, the two pointer triples, split word registers, live values across calls, preservation of selected registers and the inactive banks.
 
 - [x] **5. [Allocate memory overlays for locals and parameters](#memory-overlays).** Use the call graph to share DATA, IDATA or XDATA storage between functions whose lifetimes cannot overlap. Reserve fixed objects and account for interrupts, indirect calls, recursion and reentrancy. Keep storage separate wherever safe reuse cannot be established.
 
@@ -537,6 +537,67 @@ __bit matches_saved(register volatile uint8_t first, register volatile uint8_t s
 ```
 
 The first test reads DATA 06h with `MOV A,_ready`. When it is nonzero, `MOV A,R7` reads the active register and `CJNE A,_saved_first,...` compares it with DATA 07h. If equal, the next comparison uses R5 and DATA 05h. In bank two the active bytes are 17h and 15h. In bank zero the two pairs alias. The [register tests](sdcc/support/keil/extended.py) check the gate, both mismatches, a match and the inactive banks. A routine that temporarily overwrites an active register must account for the alias before reading its fixed cell.
+
+### Computing a byte result in the active register bank
+
+Use ordinary unsigned byte arithmetic with a [named register interface](#named-register-groups). For example, the following two functions call the same provider. Each one samples it once.
+
+```c
+extern uint8_t sample(void) __keil __keil_regs(R7) __keil_entry(0x2374);
+
+uint8_t fold(void) __keil __keil_regs(R7)
+{
+    uint8_t x = sample();
+    return (x ^ (x >> 4) ^ (x >> 5) ^ (x >> 7)) & 3u;
+}
+
+uint8_t remainder(void) __keil __keil_regs(B)
+{
+    enum { choices = 160 };
+    uint8_t x = sample();
+    return x % choices;
+}
+```
+
+With peepholes enabled, [reduction.c](sdcc/support/keil/reduction.c) gives these two entries. The first occupies 20 bytes. The second occupies nine, or eight if the [linker shortens the call](#link-time-relaxation) on the same 2 KiB page.
+
+```asm
+_fold:
+    lcall _sample
+    mov   a,r7
+    rr    a
+    rr    a
+    anl   a,#0x3f
+    xrl   a,r7
+    clr   c
+    rrc   a
+    xrl   a,r7
+    swap  a
+    anl   a,#0x0f
+    xrl   a,r7
+    anl   a,#0x03
+    mov   r7,a
+    ret
+
+_remainder:
+    lcall _sample
+    mov   a,r7
+    mov   b,#0xa0
+    div   ab
+    ret
+```
+
+Logical right shifts distribute over XOR. The compiler starts with the largest shift and uses the differences between successive counts. Here it shifts by two, one and four bits, XORing the original R7 after each shift. The mask leaves the bottom two bits. This needs no DPL temporary or fixed DATA cell. The compact form requires a single unsigned byte in an active register, supplied as an argument or by a direct named call. A volatile access, a second sample or a preservation requirement the callee cannot satisfy keeps the ordinary code path.
+
+C promotes the operands of `x % choices` to `int`. Since `x` is an unsigned byte and the positive constant fits in a byte, the MCS-51 can use DIV AB directly. ACC receives the quotient and B receives the remainder. For an ACC result, `uint8_t quotient(uint8_t x) __keil __keil_regs(ACC, R2) { return x / 13; }` gives `MOV A,R2`, `MOV B,#0Dh`, `DIV AB`, `RET`. A subsequent word addition still receives the full promoted value. Signed dividends, zero divisors and divisors larger than 255 are outside this optimization.
+
+### Using SDCC helpers from a nonzero register bank
+
+`--keil-active-bank` selects bank-relative register accesses for ordinary MCS-51 functions while retaining SDCC argument and return locations. For example, a function declared `unsigned int plain(unsigned int x)` still receives and returns its word in DPTR. A save of active R5 can use `XCH A,R5`, `PUSH ACC`, `XCH A,R5`. A fixed cell such as `__data __at(5) volatile uint8_t saved;` still names DATA05. This option alone leaves pointer encoding and byte order unchanged.
+
+Both C51 library variants build the 16-bit integer helpers in `libint.lib` with this option. A named entry that needs signed division, a word remainder or a word product can call these ordinary SDCC routines in any of the four PSW banks. Link the matching model, stack convention and data mode. For example, compile a helper translation unit with `sdcc -mmcs51 --model-large --stack-auto --keil-data --keil-active-bank -c helper.c` and use the same model, stack and data flags at the call site and link.
+
+The option covers generated register accesses in the selected unit. A callee compiled separately needs the same treatment if it assumes a fixed register bank. Explicit bank selection, interrupt handlers, naked bodies, inline assembly, bank-switching services and fixed DATA references retain their own contracts. Reserve the occupied register banks when placing ordinary DATA. This does not protect the active bank from clobbers permitted by the calling convention or make static parameter blocks reentrant.
 
 ### Returning an indexed XDATA address
 

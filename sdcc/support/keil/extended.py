@@ -1031,6 +1031,65 @@ const unsigned long __code bad[] = { (unsigned long)ptr };
         raise AssertionError(msg)
 
 
+def check_reduction(cwd, cc, sim):
+    """Check a single imported sample, live inputs and both sizes of arithmetic."""
+    flags = ["-mmcs51", "--model-large", "--stack-auto", "--fomit-frame-pointer",
+             "--std-sdcc11", "--opt-code-size", "--data-loc", "0x30", "--Werror"]
+    (cwd / "plain.c").write_text(
+        "static volatile __data __at(5) unsigned char fixed;\n"
+        "unsigned char fixed_read(void) { return fixed; }\n"
+        "unsigned int plain(unsigned int x) { return (x % 257u) + (x >> 3); }\n")
+    for mode in ("--keil-data", "--keil-generic-pointers"):
+        for extra in ([], ["--no-peep"]):
+            args = [*flags, mode, *extra]
+            run(cwd, cc, *args, "--keil-active-bank", "-c", "plain.c")
+            run(cwd, cc, *args, "-c", HERE / "reduction.c")
+            run(cwd, cc, *args, "-o", "app.ihx", "reduction.rel", "plain.rel")
+            addr, data = symbols(cwd), image(cwd)
+            if not extra:
+                def code(first, last):
+                    return bytes(data[i] for i in range(addr[first], addr[last]))
+                expect(len(code("fold", "remainder")), 20, "fold the sampled byte in ACC")
+                expect(code("remainder", "quotient"), bytes.fromhex("12 23 74 ef 75 f0 a0 84 22"),
+                       "single call and DIV AB with a B result")
+                expect(code("quotient", "reordered"), bytes.fromhex("ea 75 f0 0d 84 22"),
+                       "unsigned quotient in ACC")
+            for bank in range(4):
+                for x in (0, 7, 159, 160, 255):
+                    initial, setup = registers(bank, addr["stop"], {2: x, 7: x})
+                    setup += [f"set mem iram 0x40 0 {x}",
+                              "set mem rom 0x2374 0xaf 0x41 0x05 0x40 0x7c 0xba 0x22"]
+                    dumps = ["dump /h iram 0x40 0x40 1", "dump /h sfr 224 224 1", "dump /h sfr 240 240 1"]
+                    for name in ("fold", "remainder", "quotient", "reordered", "protected_sample", "word_offset"):
+                        out, regs = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial, dumps)
+                        reads = int(name in ("fold", "remainder", "protected_sample"))
+                        expect(dump(out, 0x40, 1)[0], reads, "number of calls to sample")
+                        if name == "fold":
+                            expect(regs[7], (x ^ (x >> 4) ^ (x >> 5) ^ (x >> 7)) & 3, name)
+                        elif name == "quotient":
+                            expect(dump(out, 224, 1)[0], x // 13, name)
+                        elif name == "reordered":
+                            expect((regs[3], regs[7]), (x ^ (x >> 6) ^ (x >> 2), x), name)
+                        elif name == "word_offset":
+                            expect(int.from_bytes(dump(out, 128, 4)[2:], "little"), 0x1234 + x % 251, name)
+                        else:
+                            expect(dump(out, 240, 1)[0], x % 160, name)
+                            if name == "protected_sample":
+                                expect(regs[4], initial[8*bank+4], "R4 across a clobbering call")
+                initial, setup = registers(bank, addr["stop"], {5: 0xee})
+                out, _ = execute(cwd, sim, setup, addr["fixed_read"], addr["stop"], bank, initial)
+                expect(dump(out, 128, 4)[2], initial[5], "fixed DATA05 with --keil-active-bank")
+                for x in (1, 0x1234, 0x8011, 0xffef):
+                    initial, setup = registers(bank, addr["stop"], {6: x >> 8, 7: x & 255})
+                    signed = x if x < 0x8000 else x - 65536
+                    quotient = int(signed / 13)
+                    for name, want in (("signed_div", quotient), ("signed_mod", signed - 13 * quotient),
+                                       ("wide_mod", x % 257), ("plain", x % 257 + (x >> 3))):
+                        args_in = [f"set mem sfr 0x82 {x & 255} {x >> 8}"] if name == "plain" else []
+                        out, _ = execute(cwd, sim, [*setup, *args_in], addr[name], addr["stop"], bank, initial)
+                        expect(int.from_bytes(dump(out, 128, 4)[2:], "little"), want & 65535, name)
+
+
 def check_indexed(cwd, cc, sim):
     """Return a relocated XDATA address, with and without its generic tag."""
     packet_views = ("at_packet", "at_offset", "at_truncated")

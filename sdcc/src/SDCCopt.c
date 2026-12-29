@@ -2153,7 +2153,49 @@ static void appendCast (iCode *ic, sym_link *type, eBBlock *ebb)
   addiCodeToeBBlock (ebb, newic, ic->next);
 }
 
+/* The MCS-51's MUL AB produces both product bytes. DIV AB takes an
+   unsigned dividend and yields both quotient and remainder. Discard
+   only the single-use widening of a byte in a named register entry.
+   Keep the promoted result type for subsequent word arithmetic. */
+static bool
+mcs51ByteArithmetic (iCode *ic)
+{
+  bool mul = ic->op == '*';
+  operand *word = mul ? IC_RIGHT (ic) : IC_LEFT (ic);
+  operand *factor = mul ? IC_LEFT (ic) : IC_RIGHT (ic);
+  sym_link *result = operandType (IC_RESULT (ic));
+  operand *byte;
+  value *literal;
 
+  if (!IS_CAST_ICODE (ic->prev) || !IS_ITEMP (word) || IS_OP_VOLATILE (word) ||
+      !isOperandEqual (word, IC_RESULT (ic->prev)) ||
+      bitVectnBitsOn (OP_DEFS (word)) != 1 || bitVectnBitsOn (OP_USES (word)) != 1 ||
+      !IS_INT (operandType (word)) || operandSize (word) != 2 ||
+      !IS_OP_LITERAL (factor) || operandLitValueUll (factor) > 255)
+    return FALSE;
+
+  /* A signed product could overflow. The quotient and remainder of
+     a promoted unsigned byte and a positive byte always fit in int. */
+  if (mul)
+    {
+      if (!IS_INT (result) || !IS_UNSIGNED (result) || getSize (result) != 2 ||
+          !IS_UNSIGNED (operandType (word)))
+        return FALSE;
+    }
+  else if (!IS_INT (operandType (factor)) || operandSize (factor) != 2 || operandLitValue (factor) <= 0)
+    return FALSE;
+
+  byte = IC_RIGHT (ic->prev);
+  if (!IS_ITEMP (byte) || IS_OP_VOLATILE (byte) ||
+      !IS_CHAR (operandType (byte)) || !IS_UNSIGNED (operandType (byte)))
+    return FALSE;
+
+  literal = valCastLiteral (newCharLink (), operandLitValue (factor), operandLitValueUll (factor));
+  attachiCodeOperand (byte, &IC_LEFT (ic), ic);
+  attachiCodeOperand (operandFromValue (literal), &IC_RIGHT (ic), ic);
+  ic->supportRtn = 0;
+  return TRUE;
+}
 
 /*-----------------------------------------------------------------*/
 /* optimizeOpWidth - reduce operation width.                       */
@@ -2344,39 +2386,22 @@ optimizeOpWidth (eBBlock ** ebbs, int count)
         }
     }
 
-  /* Multiplications that can use the full 8 by 8 bit product. */
+  /* Byte arithmetic with a promoted result. */
   for (i = 0; i < count; i++)
     for (ic = ebbs[i]->sch; ic; ic = ic->next)
-      if (ic->op == '*' && IC_RESULT (ic) && IS_ITEMP (IC_RESULT (ic)))
+      if ((ic->op == '*' || ic->op == '/' || ic->op == '%') && IS_ITEMP (IC_RESULT (ic)))
         {
           operand *left = IC_LEFT (ic);
           operand *right = IC_RIGHT (ic);
           sym_link *resulttype = operandType (IC_RESULT (ic));
 
-          /* In a named MCS-51 entry an unsigned byte index is often
-             widened explicitly to keep the product unsigned. MUL AB
-             already produces the full word. Drop just the single-use
-             widening, keeping the original unsigned result type. */
-          if (TARGET_IS_MCS51 && currFunc && FUNC_KEIL_RESULT (currFunc->type) &&
-              IS_INT (resulttype) && IS_UNSIGNED (resulttype) && getSize (resulttype) == 2 &&
-              IS_OP_LITERAL (left) && operandLitValueUll (left) <= 255 &&
-              IS_CAST_ICODE (ic->prev) && IS_ITEMP (right) && !IS_OP_VOLATILE (right) &&
-              isOperandEqual (right, IC_RESULT (ic->prev)) &&
-              bitVectnBitsOn (OP_DEFS (right)) == 1 && bitVectnBitsOn (OP_USES (right)) == 1 &&
-              IS_INT (operandType (right)) && IS_UNSIGNED (operandType (right)) && operandSize (right) == 2)
+          if (TARGET_IS_MCS51 && currFunc && FUNC_KEIL_RESULT (currFunc->type) && mcs51ByteArithmetic (ic))
             {
-              operand *index = IC_RIGHT (ic->prev);
-              if (IS_ITEMP (index) && !IS_OP_VOLATILE (index) && IS_CHAR (operandType (index)) &&
-                  IS_UNSIGNED (operandType (index)))
-                {
-                  value *stride = valCastLiteral (newCharLink (), operandLitValue (left), operandLitValueUll (left));
-                  attachiCodeOperand (index, &IC_LEFT (ic), ic);
-                  attachiCodeOperand (operandFromValue (stride), &IC_RIGHT (ic), ic);
-                  ic->supportRtn = 0;
-                  change++;
-                  continue;
-                }
+              change++;
+              continue;
             }
+          if (ic->op != '*')
+            continue;
 
           /* A bit mask may constrain a long or long long multiplier to a byte. */
           if (!IS_INTEGRAL (resulttype) || bitsForType (resulttype) <= 16 ||

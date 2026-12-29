@@ -4550,6 +4550,148 @@ c51ForwardPreserved (symbol *sym, iCode *first)
   return TRUE;
 }
 
+static void AccRsh (int);
+
+static bool
+c51UnsignedByte (operand *op)
+{
+  return IS_ITEMP (op) && !IS_OP_VOLATILE (op) && IS_CHAR (operandType (op)) &&
+    IS_UNSIGNED (operandType (op));
+}
+
+/* Collect a chain x ^ (x >> a) ^ (x >> b) ... with an optional final
+   byte mask. Each shift must read the same unsigned value. */
+static iCode *
+c51ShiftTerms (iCode *ic, operand *source, unsigned *terms, unsigned *mask)
+{
+  operand *acc = source;
+  iCode *last = NULL;
+
+  *terms = 0;
+  *mask = 255;
+  while (ic && ic->op == RIGHT_OP)
+    {
+      iCode *combine = ic->next;
+      if (!isOperandEqual (IC_LEFT (ic), source) || !IS_OP_LITERAL (IC_RIGHT (ic)) ||
+          operandLitValueUll (IC_RIGHT (ic)) == 0 || operandLitValueUll (IC_RIGHT (ic)) > 7 ||
+          !c51UnsignedByte (IC_RESULT (ic)) || !combine || combine->op != '^' ||
+          !c51UnsignedByte (IC_RESULT (combine)) ||
+          !((isOperandEqual (IC_LEFT (combine), acc) && isOperandEqual (IC_RIGHT (combine), IC_RESULT (ic))) ||
+            (isOperandEqual (IC_RIGHT (combine), acc) && isOperandEqual (IC_LEFT (combine), IC_RESULT (ic)))))
+        return NULL;
+      *terms ^= 1u << operandLitValueUll (IC_RIGHT (ic));
+      acc = IC_RESULT (combine);
+      last = combine;
+      ic = combine->next;
+    }
+  if (last && ic && ic->op == BITWISEAND && isOperandEqual (IC_LEFT (ic), acc) &&
+      IS_OP_LITERAL (IC_RIGHT (ic)) && c51UnsignedByte (IC_RESULT (ic)))
+    {
+      *mask = operandLitValueUll (IC_RIGHT (ic)) & 255;
+      last = ic;
+    }
+  return last;
+}
+
+/* A byte supplied in an active register can be reduced directly in
+   the accumulator. Match the entire body before eliding any moves. */
+static bool
+c51ReduceByte (symbol *sym, iCode *first)
+{
+  sym_link *t = sym->type, *callee = NULL;
+  const struct keil_registers *result = &keilRegisters[FUNC_KEIL_RESULT (t)];
+  iCode *ic, *last, *ret;
+  operand *source;
+  unsigned reg, dest, value = C51_ACC, terms = 0, mask = 255, divisor = 0;
+
+  if (options.nopeep || options.debug || !first || sym->stack || sym->xstack ||
+      FUNC_KEIL_GATE (t) || FUNC_KEIL_HOMED (t) || FUNC_HASSTACKPARM (t) || result->width != 1 ||
+      !IS_CHAR (t->next) || !IS_UNSIGNED (t->next) ||
+      IFFUNC_ISCRITICAL (t) || IFFUNC_ISISR (t) || IFFUNC_CALLEESAVES (t) || IFFUNC_ISNAKED (t))
+    return FALSE;
+  if (first->op == RECEIVE && first->argreg >= C51_NAMED_BASE &&
+      keilRegisters[first->argreg - C51_NAMED_BASE].width == 1)
+    reg = c51ArgByte (first->argreg, 0, FALSE);
+  else if (first->op == CALL && !first->parmBytes && IS_TRUE_SYMOP (IC_LEFT (first)))
+    {
+      callee = operandType (IC_LEFT (first));
+      if (!IS_FUNC (callee) || !FUNC_ISKEIL (callee) || !FUNC_KEIL_RESULT (callee) ||
+          FUNC_KEIL_GATE (callee) || FUNC_KEIL_HOMED (callee) ||
+          !IS_CHAR (callee->next) || !IS_UNSIGNED (callee->next))
+        return FALSE;
+      for (int i = 0; i < 8; i++)
+        if (t->funcAttrs.preserved_regs[i] && !callee->funcAttrs.preserved_regs[i])
+          return FALSE;
+      reg = keilRegisters[FUNC_KEIL_RESULT (callee)].reg[0];
+    }
+  else
+    return FALSE;
+  source = IC_RESULT (first);
+  if (reg >= 8 || !c51UnsignedByte (source))
+    return FALSE;
+  ic = first->next;
+  if (IS_ASSIGN_ICODE (ic) && isOperandEqual (IC_RIGHT (ic), source) && c51UnsignedByte (IC_RESULT (ic)))
+    {
+      source = IC_RESULT (ic);
+      ic = ic->next;
+    }
+  if (ic && (ic->op == '%' || ic->op == '/') && isOperandEqual (IC_LEFT (ic), source) &&
+      IS_OP_LITERAL (IC_RIGHT (ic)) && operandLitValue (IC_RIGHT (ic)) > 0 &&
+      operandLitValueUll (IC_RIGHT (ic)) <= 255 && IS_ITEMP (IC_RESULT (ic)) &&
+      !IS_OP_VOLATILE (IC_RESULT (ic)))
+    {
+      divisor = operandLitValueUll (IC_RIGHT (ic));
+      value = ic->op == '%' ? C51_B : C51_ACC;
+      last = ic;
+      if (IS_CAST_ICODE (ic->next) && isOperandEqual (IC_RIGHT (ic->next), IC_RESULT (ic)))
+        last = ic->next;
+      if (!c51UnsignedByte (IC_RESULT (last)))
+        return FALSE;
+    }
+  else
+    last = c51ShiftTerms (ic, source, &terms, &mask);
+  if (!last || !(ret = c51ReturnedValue (last)) || !ret->next->next || ret->next->next->op != ENDFUNCTION)
+    return FALSE;
+
+  if (callee)
+    {
+      genLine.lineElement.ic = first;
+      emitDirectCall (first, callee);
+    }
+  genLine.lineElement.ic = ic;
+  emitcode ("mov", "a,r%u", reg);
+  if (divisor)
+    {
+      emitcode ("mov", "b,#!constbyte", divisor);
+      emitcode ("div", "ab");
+    }
+  else
+    {
+      /* Logical right shift distributes over XOR. Work from the
+         largest shift down, keeping the original byte in Rn. */
+      int previous = -1;
+      for (int shift = 7; shift >= 0; shift--)
+        if (!shift || (terms & (1u << shift)))
+          {
+            if (previous >= 0)
+              {
+                AccRsh (previous - shift);
+                emitcode ("xrl", "a,r%u", reg);
+              }
+            previous = shift;
+          }
+      if (mask != 255)
+        emitcode ("anl", "a,#!constbyte", mask);
+    }
+  dest = result->reg[0];
+  if (dest != value)
+    emitcode ("mov", "%s,%s", c51RegName[dest], c51RegName[value]);
+  genLine.lineElement.ic = first->prev;
+  for (ic = first; ic != ret->next; ic = ic->next)
+    ic->generated = 1;
+  return TRUE;
+}
+
 /* Return a fixed XDATA base plus an unsigned byte index times a
    byte-sized stride. DPL or an active register holds the low sum
    while A takes the high byte and B holds the high product. Match the
@@ -4709,7 +4851,8 @@ genFunction (iCode * ic)
   /* These complete bodies already honor their result and preservation
      contracts. Skip the usual input saves and result transfers. */
   _G.directKeilBody = FUNC_KEIL_RESULT (ftype) &&
-    (c51DptrStore (sym, ric) || c51IndexedAddress (sym, ric) || c51ForwardPreserved (sym, ric));
+    (c51DptrStore (sym, ric) || c51IndexedAddress (sym, ric) || c51ForwardPreserved (sym, ric) ||
+     c51ReduceByte (sym, ic->next));
   /* Save before capturing SFR inputs into free active registers. Use
      the same bank-relative lowering as a spill across a call. */
   if (FUNC_KEIL_RESULT (ftype) && !_G.directKeilBody)
@@ -7186,6 +7329,16 @@ genIfxJump (iCode * ic, const char *jval, operand * left, operand * right, opera
   ic->generated = 1;
 }
 
+/* An SDCC helper can be called from a C51 entry without a bank
+   switch. Keep its normal argument and result locations. */
+static bool
+c51UsesActiveBank (void)
+{
+  return currFunc && (FUNC_ISKEIL (currFunc->type) ||
+    (options.keil_active_bank && !FUNC_REGBANK (currFunc->type) &&
+     !IFFUNC_ISISR (currFunc->type) && !IFFUNC_ISNAKED (currFunc->type)));
+}
+
 /*-----------------------------------------------------------------*/
 /* genCmp :- greater or less than comparison                       */
 /*-----------------------------------------------------------------*/
@@ -7605,7 +7758,7 @@ gencjneshort (operand * left, operand * right, symbol * lbl)
           MOVA (aopGet (left, offset, FALSE, FALSE));
           /* CJNE A,direct would address the static register bank. An
              equality test needs only the zero result of XOR. */
-          if (currFunc && FUNC_ISKEIL (currFunc->type) && AOP_TYPE (right) == AOP_REG)
+          if (c51UsesActiveBank () && AOP_TYPE (right) == AOP_REG)
             {
               emitcode ("xrl", "a,%s", aopGet (right, offset++, FALSE, FALSE));
               emitcode ("jnz", "!tlabel", labelKey2num (lbl->key));
@@ -14296,9 +14449,10 @@ c51Register (const char *s)
 }
 
 /* Both the instruction selector and the peephole rules use arN for a
-   direct address in the function's statically selected bank. C51 functions
-   must follow the caller's PSW. Lower the remaining direct forms after
-   optimization. XCH lets us preserve a live ACC without changing carry. */
+   direct address in the function's statically selected bank. C51 entries
+   and their SDCC helpers follow the caller's PSW. Lower the remaining
+   direct forms after optimization. XCH lets us preserve a live ACC
+   without changing carry. */
 static void
 c51ActiveBank (lineNode *line)
 {
@@ -14712,7 +14866,7 @@ gen51Code (iCode * lic)
      peep hole optimizer */
   if (!options.nopeep)
     peepHole (&genLine.lineHead);
-  if (currFunc && FUNC_ISKEIL (currFunc->type))
+  if (c51UsesActiveBank ())
     c51ActiveBank (genLine.lineHead);
 
   /* now do the actual printing */

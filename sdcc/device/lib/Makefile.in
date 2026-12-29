@@ -157,6 +157,8 @@ ifneq ($(filter keil-%,$(PORT)),)
 # implementations where the hand-written assembly assumes SDCC layout.
 OBJECTS_SDCC = $(filter-out $(PORT)/_gptrget.rel $(PORT)/_gptrgetc.rel $(PORT)/_gptrput.rel,$(SOURCES_SDCC:%.c=$(PORT)/%.rel))
 CPPFLAGS += -D_SDCC_NO_ASM_LIB_FUNCS
+# A register entry can call these ordinary SDCC helpers in any PSW bank.
+$(OBJECTS_INT): CFLAGS += --keil-active-bank
 endif
 
 OBJECTS = $(OBJECTS_FLOAT) $(OBJECTS_INT) $(OBJECTS_LONG) $(OBJECTS_LONGLONG) $(OBJECTS_SDCC)

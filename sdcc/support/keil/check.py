@@ -561,7 +561,7 @@ def main():
                           check_banks, check_bank_errors, check_moves, check_named, check_named_errors,
                           check_groups, check_combined, check_slot_byte, check_queue, check_forward,
                           check_sampled, check_fields, check_shift, check_pass, check_polled, check_indexed,
-                          check_constants, check_byte_result, check_preserved)
+                          check_constants, check_byte_result, check_preserved, check_reduction)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
     parser.add_argument("--sim", default="s51")
@@ -625,6 +625,7 @@ def main():
         check_pass(cwd, args.cc, args.sim)
         check_polled(cwd, args.cc, args.sim)
         check_indexed(cwd, args.cc, args.sim)
+        check_reduction(cwd, args.cc, args.sim)
         check_sampled(cwd, args.cc, args.sim)
         check_fields(cwd, args.cc, args.sim)
         check_shift(cwd, args.cc, args.sim)
