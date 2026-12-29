@@ -199,6 +199,20 @@ def check_stack_arguments(cwd, cc, sim, flags, mode=None):
     expect(iram[before + 1:sp - 1], arguments, "stacked arguments")
 
 
+def check_pointer_stores(cwd, cc, sim, flags):
+    """A temporary destination and a stacked byte can borrow both R0 and R1."""
+    for space in ("__data", "__idata", "__pdata"):
+        run(cwd, cc, *flags, "-DBUFFER_SPACE=" + space, "-o", "app.ihx", HERE / "pointer_store.c")
+        stop = symbols(cwd)["stop"]
+        out = simulate(cwd, sim, [f"break {stop}", "step 200000", "dump /h xram 0x5300 0x5306 7"])
+        if f"Stop at 0x{stop:06x}:" not in out:
+            raise AssertionError(out[-900:])
+        before, mark, after, stored, total, low, high = dump(out, 0x5300, 7)
+        expect(after, before, f"{space} restored SP")
+        expect((mark, stored, total), (0x45, 0x45, 0x51), f"{space} live fields after store")
+        expect((low, high), (0x2a, 0xa6), f"{space} guard bytes")
+
+
 def check_stable_stack(cwd, cc, sim, flags):
     """Check offsets through real C pointers, including nested and sibling blocks."""
     run(cwd, cc, *flags, "--keil-stable-stack", "-o", "app.ihx", HERE / "stack.c")
@@ -570,7 +584,9 @@ def main():
                         check_ordinary(cwd, args.cc, args.sim, flags)
                     if mode == MODES[0]:
                         check_stack_arguments(cwd, args.cc, args.sim, flags)
+                        check_pointer_stores(cwd, args.cc, args.sim, flags)
                     check_stack_arguments(cwd, args.cc, args.sim, flags, mode)
+                    check_pointer_stores(cwd, args.cc, args.sim, [*flags, mode])
                     check_objects(cwd, args.cc, args.sim, flags, mode)
                     check_constants(cwd, args.cc, args.sim, flags, mode)
                     check_runtime(cwd, args.cc, args.sim, flags, mode)

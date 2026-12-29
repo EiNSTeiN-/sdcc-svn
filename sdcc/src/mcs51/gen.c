@@ -11835,7 +11835,6 @@ genNearPointerSet (operand * right, operand * result, iCode * ic, iCode * pi)
     {
       if (pi)
         aopPut (result, rname, 0);
-      freeAsmop (NULL, aop, ic, TRUE);
     }
   else
     {
@@ -11856,7 +11855,11 @@ genNearPointerSet (operand * right, operand * result, iCode * ic, iCode * pi)
   /* done */
   if (pi)
     pi->generated = 1;
+  /* The source may have pushed a second live pointer register after
+     we acquired the temporary destination. Restore in reverse order. */
   freeAsmop (right, NULL, ic, TRUE);
+  if (aop)
+    freeAsmop (NULL, aop, ic, TRUE);
   freeAsmop (result, NULL, ic, TRUE);
 }
 
@@ -11938,7 +11941,6 @@ genPagedPointerSet (operand * right, operand * result, iCode * ic, iCode * pi)
     {
       if (pi)
         aopPut (result, rname, 0);
-      freeAsmop (NULL, aop, ic, TRUE);
     }
   else
     {
@@ -11959,7 +11961,11 @@ genPagedPointerSet (operand * right, operand * result, iCode * ic, iCode * pi)
   /* done */
   if (pi)
     pi->generated = 1;
+  /* The source may have pushed a second live pointer register after
+     we acquired the temporary destination. Restore in reverse order. */
   freeAsmop (right, NULL, ic, TRUE);
+  if (aop)
+    freeAsmop (NULL, aop, ic, TRUE);
   freeAsmop (result, NULL, ic, TRUE);
 }
 

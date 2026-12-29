@@ -1,6 +1,6 @@
 # Keil C51 support for the SDCC 8051 compiler
 
-Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com/mjagdis-imports/sdcc-svn/commit/6efc37c8f), the revision used by the reference toolchain. The ABI and placement features are opt-in. The MCS-51 linker also corrects the [page check for short transfers](#page-local-calls) in ordinary links. The compiler still emits ASxxxx XH3 objects.
+Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com/mjagdis-imports/sdcc-svn/commit/6efc37c8f), the revision used by the reference toolchain. The ABI and placement features are opt-in. The MCS-51 code generator [restores borrowed pointers](#preserving-live-pointers-across-an-indirect-store) in all data layouts. The linker also corrects the [page check for short transfers](#page-local-calls) in ordinary links. The compiler still emits ASxxxx XH3 objects.
 
 ## Roadmap
 
@@ -1558,6 +1558,36 @@ Include all interrupt paths and fixed allocations in the link. Check external as
 ### Register banks and stack frames
 
 The frame pointer is a DATA object even when locals use the stack. In the small model with `--stack-auto` and a frame pointer, the [combined example](sdcc/support/keil/combined.c) places `_bp` at 08h by default. That is also R0 of register bank 1. An IDATA store starting at 05h can overwrite it on its fourth byte. In this example `--keil-overlays` reserves 00h through 1fh and moves `_bp` to 20h. To keep ordinary DATA outside the bit-addressable area as well, use `--data-loc 0x30`. Check the map for `_bp`, absolute objects and the stack before exercising register aliases.
+
+### Preserving live pointers across an indirect store
+
+A byte local can stay on the internal stack while a second pointer selects its destination. In the [store test](sdcc/support/keil/pointer_store.c), both `state.buffer` and `state.mark` remain live after the assignment.
+
+```c
+sample(&value, &state);
+state.buffer[2] = value;
+state.buffer[3] += state.buffer[2];
+advance(&state.mark);
+```
+
+For an IDATA buffer, one large-model build with `--stack-auto --fomit-frame-pointer --opt-code-size --keil-data --no-peep` computes the destination in ACC and emits the following instructions. The offset of `value` depends on frame layout.
+
+```asm
+push ar0
+mov  r0,acc
+push ar1
+mov  r1,sp
+dec  r1
+dec  r1
+mov  a,@r1
+mov  @r0,a
+pop  ar1
+pop  ar0
+```
+
+R0 holds the destination and R1 reads the stack byte. The compiler releases the source first so each register receives its own saved pointer. PDATA uses `MOVX @R0,A` for the store. The simulator checks the returned mark (45h), destination bytes (45h and 51h), the two guard bytes and SP.
+
+This correction applies to DATA, IDATA and PDATA stores in ordinary MCS-51 builds and both C51 layouts. It also applies with `--keil-stable-stack`. Earlier compilers can exchange live pointers when both registers are borrowed. Rebuild affected objects and check their linked callers before adopting them. A matching section size alone cannot identify the correct restore order.
 
 ### Reproducible internal stack slots
 
