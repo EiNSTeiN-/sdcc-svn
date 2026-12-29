@@ -169,6 +169,36 @@ def check_wide_shifts(cwd, cc, sim, flags, mode):
             expect(dump(out, base+i*512+n*8, 32), want, f"shift table {i} counts {n}..{n+3}")
 
 
+def check_stack_arguments(cwd, cc, sim, flags, mode=None):
+    """Inspect the actual argument bytes before the callee has touched them."""
+    if mode:
+        flags = [*flags, mode]
+    run(cwd, cc, *flags, "-o", "app.ihx", HERE / "arguments.c")
+    addr = symbols(cwd)
+    out = simulate(cwd, sim, [f"break {addr['publish']}", "step 200000",
+                              "dump /h sfr 0x81 0x82 2", "dump /h iram 0 0xff 16",
+                              f"break {addr['stop']}", "step 200000",
+                              "dump /h xram 0x5300 0x5304 5"])
+    for name in ("publish", "stop"):
+        if f"Stop at 0x{addr[name]:06x}:" not in out:
+            raise AssertionError(out[-900:])
+    sp, dpl = dump(out, 0x81, 2)
+    iram = b"".join(dump(out, i, 16) for i in range(0, 256, 16))
+    before, kind, scalars, pointers, after = dump(out, 0x5300, 5)
+    expect(dpl, 0x39, "first argument in DPL")
+    expect((kind, scalars, pointers), (0x39, 1, 1), "values in the callee")
+    expect(after, before, "caller restored SP")
+    # The hardware call pushes the return address above the arguments.
+    expected = {
+        None: "fe 42 fe 42 00 c3 7a 78 56 34 12",
+        "--keil-generic-pointers": "fe 42 01 42 fe c3 7a 78 56 34 12",
+        "--keil-data": "42 fe 01 42 fe 7a c3 12 34 56 78",
+    }
+    arguments = bytes.fromhex(expected[mode])
+    expect(sp - before, len(arguments) + 2, "stack depth on entry")
+    expect(iram[before + 1:sp - 1], arguments, "stacked arguments")
+
+
 def check_stable_stack(cwd, cc, sim, flags):
     """Check offsets through real C pointers, including nested and sibling blocks."""
     run(cwd, cc, *flags, "--keil-stable-stack", "-o", "app.ihx", HERE / "stack.c")
@@ -538,6 +568,9 @@ def main():
                     print(model, mode, "peephole" if peep else "no peephole", flush=True)
                     if mode == MODES[0] and peep:
                         check_ordinary(cwd, args.cc, args.sim, flags)
+                    if mode == MODES[0]:
+                        check_stack_arguments(cwd, args.cc, args.sim, flags)
+                    check_stack_arguments(cwd, args.cc, args.sim, flags, mode)
                     check_objects(cwd, args.cc, args.sim, flags, mode)
                     check_constants(cwd, args.cc, args.sim, flags, mode)
                     check_runtime(cwd, args.cc, args.sim, flags, mode)

@@ -148,6 +148,35 @@ void write_any(volatile uint8_t *p, uint8_t v) { *p = v; }
 
 All three functions can take `&bytes[0]`. The known-space load uses `MOVX` directly. The generic load calls `__gptrget` with the address in DPTR and the selector in B. The byte is returned in A. The matching store calls `__gptrput` with the byte in A. The runtime preserves B, DPTR, active R0 and carry. Comparison uses `___gptr_cmp` and includes the selector. These are SDCC internal helper interfaces. The data flags alone retain SDCC's function argument and return convention.
 
+### Arguments on the internal stack
+
+The [stack argument example](sdcc/support/keil/arguments.c) uses SDCC's ordinary register and stack convention. Both pointer parameters receive the same address expression.
+
+```c
+volatile __xdata __at(0x42fe) uint8_t field;
+
+void publish(uint8_t kind, uint32_t counter, uint16_t count,
+             volatile uint8_t *generic, volatile uint8_t __xdata *specific)
+    __reentrant __nonbanked;
+
+void send(void)
+{
+    publish(0x39, 0x12345678UL, 0x7ac3, &field, &field);
+}
+```
+
+The caller puts `39` in DPL. It pushes the remaining arguments from right to left, then calls `publish`. Read the table from left to right in order of increasing internal RAM address, starting one byte above the caller's initial SP.
+
+| Mode | `specific` | `generic` | `count` | `counter` |
+| --- | --- | --- | --- | --- |
+| Default | `fe 42` | `fe 42 00` | `c3 7a` | `78 56 34 12` |
+| `--keil-generic-pointers` | `fe 42` | `01 42 fe` | `c3 7a` | `78 56 34 12` |
+| `--keil-data` | `42 fe` | `01 42 fe` | `7a c3` | `12 34 56 78` |
+
+At callee entry the return address occupies the top two bytes. Before the prologue, `SP - 2` holds the last byte of `counter`. A hand-written bridge that passes a packed address as a `uint32_t` must follow the `counter` column. For example, a packed XDATA address of `0x000142feUL` requires pushes of `fe 42 01 00` in pointer-only mode and `00 01 42 fe` in full data mode. Select the latter with `__SDCC_KEIL_DATA`. Both modes define `__SDCC_KEIL_GENERIC_POINTERS`.
+
+This example uses a direct call with the internal stack. A [fixed parameter block](#fixed-parameter-blocks) or an explicit [register assignment](#named-register-groups) has its own argument locations.
+
 ### Passing addresses to a packed interface
 
 For a function taking a generic pointer, pass `&bytes[0]` directly. Some existing interfaces take a 32-bit integer that contains the C51 selector and address. Under either C51 pointer option, cast the memory-specific pointer directly to `uint32_t` at that boundary.
