@@ -635,14 +635,21 @@ initList *reorderIlist (sym_link * type, initList * ilist)
 static sym_link *
 anonymousStructForField (const structdef *def, const symbol *field)
 {
-  const set *s;
+  const symbol *s;
   for (s = def->anonStructs; s; s = s->next)
     {
-      sym_link *type = s->item;
+      const structdef *child = SPEC_STRUCT (s->type);
       symbol *part;
-      for (part = SPEC_STRUCT (type)->fields; part; part = part->next)
-        if (!strcmp (part->name, field->name))
-          return type;
+      if (child->type == UNION)
+        {
+          sym_link *nested = anonymousStructForField (child, field);
+          if (nested)
+            return nested;
+        }
+      else
+        for (part = child->fields; part; part = part->next)
+          if (!strcmp (part->name, field->name))
+            return s->type;
     }
   return NULL;
 }

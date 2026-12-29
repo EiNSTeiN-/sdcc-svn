@@ -1878,20 +1878,6 @@ promoteAnonStructs (int su, structdef * sdef)
           if (!subfield)
             continue;           /* just in case it's empty */
 
-          /* Keep the original types for initialization. Promotion exposes
-             each name, but a structure is still one union alternative. */
-          if (su == UNION)
-            {
-              if (SPEC_STRUCT (field->type)->type == STRUCT)
-                addSet (&sdef->anonStructs, field->type);
-              else
-                {
-                  set *s;
-                  for (s = SPEC_STRUCT (field->type)->anonStructs; s; s = s->next)
-                    addSet (&sdef->anonStructs, s->item);
-                }
-            }
-
           *tofield = subfield;
           for (;;)
             {
@@ -1916,6 +1902,16 @@ promoteAnonStructs (int su, structdef * sdef)
             }
           subfield->next = nextfield;
           tofield = &subfield->next;
+
+          /* The original field is now detached. Reuse it to remember
+             which names form one alternative, including nested unions.
+             No extra symbols or set nodes are needed during promotion. */
+          if (su == UNION && (SPEC_STRUCT (field->type)->type == STRUCT ||
+                              SPEC_STRUCT (field->type)->anonStructs))
+            {
+              field->next = sdef->anonStructs;
+              sdef->anonStructs = field;
+            }
         }
       else
         tofield = &field->next;

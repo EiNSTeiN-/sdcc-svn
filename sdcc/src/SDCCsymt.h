@@ -101,7 +101,7 @@ typedef struct structdef
   unsigned size;                /* sizeof the table in bytes  */
   int type;                     /* STRUCT or UNION            */
   struct symbol *tagsym;        /* tag symbol (NULL if no tag) */
-  struct set *anonStructs;      /* anonymous structure alternatives in a union */
+  struct symbol *anonStructs;   /* anonymous structure alternatives in a union */
 }
 structdef;
 
