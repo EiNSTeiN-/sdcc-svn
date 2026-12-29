@@ -148,6 +148,27 @@ def check_runtime(cwd, cc, simulator, flags, mode):
         expect(dump(out, a, len(block)), block, f"runtime result at {a:04x}")
 
 
+def check_wide_shifts(cwd, cc, sim, flags, mode):
+    """Read all eight bytes after each of the 64 defined shift counts."""
+    run(cwd, cc, *flags, mode, "-o", "app.ihx", HERE / "wide.c", "-lliblonglong")
+    addr = symbols(cwd)
+    for name in ("_rrulonglong", "_rrslonglong", "_rlulonglong"):
+        if name not in addr:
+            raise AssertionError(f"Missing linked helper {name}")
+    order = "big" if mode == "--keil-data" else "little"
+    base = 0x5000
+    out = simulate(cwd, sim, [f"break {addr['stop']}", "step 2000000",
+                              f"dump /h xram {base} {base+1535} 32"])
+    if f"Stop at 0x{addr['stop']:06x}:" not in out:
+        raise AssertionError(out[-900:])
+    for i, op in enumerate((lambda n: 0x91a2b3c4d5e6f708 >> n,
+                            lambda n: -0x123456789abcdef >> n,
+                            lambda n: 0x0123456789abcdef << n)):
+        for n in range(0, 64, 4):
+            want = b"".join((op(k) & 0xffffffffffffffff).to_bytes(8, order) for k in range(n, n+4))
+            expect(dump(out, base+i*512+n*8, 32), want, f"shift table {i} counts {n}..{n+3}")
+
+
 def check_mixed(cwd, cc):
     flags = ["-mmcs51", "--model-large", "--Werror"]
     run(cwd, cc, *flags, "-c", HERE / "access.c")
@@ -505,6 +526,7 @@ def main():
                     check_objects(cwd, args.cc, args.sim, flags, mode)
                     check_constants(cwd, args.cc, args.sim, flags, mode)
                     check_runtime(cwd, args.cc, args.sim, flags, mode)
+                    check_wide_shifts(cwd, args.cc, args.sim, flags, mode)
                     if model != "huge":
                         check_registers(cwd, args.cc, args.sim, flags, mode)
                         check_registers(cwd, args.cc, args.sim, flags, mode, helpers=True)

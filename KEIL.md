@@ -63,6 +63,19 @@ python3 sdcc/support/keil/check.py --cc "$prefix/bin/sdcc" --stock "$stock/bin/s
 
 Build both the compiler and libraries after a compiler change. A runtime compiled with an older byte-order implementation can link successfully and still give incorrect arithmetic results. The [runtime fixture](sdcc/support/keil/runtime.c) exercises signed and unsigned integer operations, shifts, floating-point arithmetic and conversion, CODE-to-XDATA `memcpy`, overlapping `memmove`, `memcmp` and `strlen`. For instance, `(uint32_t)first * second` with `first = 0x83ba` and `second = 0x0123` produces 0095bc6eh. The high-first layout stores `00 95 bc 6e`, even when the library uses a directly addressed DATA union to form the partial products.
 
+### 64-bit shifts
+
+```c
+unsigned long long drop_bytes(unsigned long long n, unsigned char bits)
+{
+    return n >> bits;
+}
+```
+
+Use the C operators for counts from 0 through 63. For a variable count the MCS-51 backend rotates the eight register or temporary bytes through carry in a loop. An unsigned right shift clears carry before the high byte. A signed right shift copies the sign bit into carry. Left shifts run in the opposite direction. The operator works in both C51 data layouts.
+
+The optional `liblonglong.lib` entry points `_rrulonglong`, `_rrslonglong` and `_rlulonglong` use the same operators in C51 mode. This avoids assuming a byte order when accessing overlapping words. They use SDCC's ordinary runtime convention. [The direct-call fixture](sdcc/support/keil/wide.c) links with `-lliblonglong` and checks every output byte for all 64 counts. For example, shifting `0x91a2b3c4d5e6f708ULL` right by 16 gives `0x000091a2b3c4d5e6ULL`. The high-first layout stores `00 00 91 a2 b3 c4 d5 e6`.
+
 ### Choosing the data layout
 
 Pass the selected option at compilation and link time for every participating C file. Clear any old `SDCC_HOME`, `SDCC_LIB` or `SDCC_INCLUDE` environment overrides when testing a new installation.

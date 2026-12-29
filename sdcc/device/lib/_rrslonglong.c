@@ -33,7 +33,16 @@
 #ifdef __SDCC_LONGLONG
 // This function is the same as the one from rrulonglong_rrx_s.c, except for the type of top.
 
-#if defined(__SDCC_hc08) || defined(__SDCC_s08) || defined(__SDCC_stm8) // Big-endian
+#if defined(__SDCC_mcs51) && defined(__SDCC_KEIL_GENERIC_POINTERS)
+
+// The MCS-51 backend emits a carry loop without a library call.
+// Keep both C51 byte orders independent of word overlaps.
+long long _rrslonglong(long long l, char s)
+{
+	return l >> s;
+}
+
+#elif defined(__SDCC_hc08) || defined(__SDCC_s08) || defined(__SDCC_stm8) // Big-endian
 
 long long _rrslonglong(long long l, char s)
 {
