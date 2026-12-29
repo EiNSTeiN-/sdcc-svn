@@ -572,7 +572,13 @@ initList *reorderIlist (sym_link * type, initList * ilist)
       if (iloop->type != INIT_HOLE)
         {
           if (idx >= size)
-            continue;
+            {
+              /* A structure list may have come from the single selected
+                 member of a union. Diagnose excess before truncating it. */
+              if (IS_STRUCT (type) && SPEC_STRUCT (type)->type == STRUCT)
+                werrorfl (iloop->filename, iloop->lineno, E_INIT_COUNT);
+              continue;
+            }
           if (nlistArray[idx] != NULL)
             werrorfl (iloop->filename, iloop->lineno, W_DUPLICATE_INIT, idx);
           nlistArray[idx] = iloop;
@@ -622,6 +628,80 @@ initList *reorderIlist (sym_link * type, initList * ilist)
   nlist->designation = ilist->designation;
   nlist->next = ilist->next;
   return nlist;
+}
+
+/* Offsets alone cannot distinguish multiple alternatives at offset zero.
+   A promoted name, however, is unique within the enclosing union. */
+static sym_link *
+anonymousStructForField (const structdef *def, const symbol *field)
+{
+  const set *s;
+  for (s = def->anonStructs; s; s = s->next)
+    {
+      sym_link *type = s->item;
+      symbol *part;
+      for (part = SPEC_STRUCT (type)->fields; part; part = part->next)
+        if (!strcmp (part->name, field->name))
+          return type;
+    }
+  return NULL;
+}
+
+/* Order promoted fields together for both static and automatic
+   initialization. Leave other union members to the ordinary union code. */
+sym_link *
+anonymousStructInitializer (sym_link *type, initList **list)
+{
+  initList *group = *list, *item;
+  symbol *field;
+  sym_link *member;
+
+  if (!IS_STRUCT (type) || !SPEC_STRUCT (type)->anonStructs ||
+      (group && group->type != INIT_DEEP))
+    return NULL;
+
+  field = SPEC_STRUCT (type)->fields;
+  while (field && IS_BITFIELD (field->type) && SPEC_BUNNAMED (field->etype))
+    field = field->next;
+  member = field ? anonymousStructForField (SPEC_STRUCT (type), field) : NULL;
+  /* An omitted union subobject initializes its entire first alternative. */
+  if (!group || !group->init.deep)
+    return member;
+
+  /* Explicit braces enclose a list of structure fields. All designators
+     inside those braces refer to the structure, even unknown ones. */
+  item = group->init.deep;
+  if (!item->designation && item->type == INIT_DEEP)
+    {
+      if (!member)
+        return NULL;
+      if (item->next)
+        werrorfl (item->next->filename, item->next->lineno, E_INIT_COUNT);
+      group = item;
+    }
+  else
+    for (; item; item = item->next)
+      if (item->designation)
+        {
+          if (item->designation->type != DESIGNATOR_STRUCT)
+            return NULL;
+          for (field = SPEC_STRUCT (type)->fields; field; field = field->next)
+            if (!strcmp (field->name, item->designation->designator.tag->name))
+              break;
+          /* Leave unknown names to reorderIlist's member diagnostic. */
+          if (!field)
+            continue;
+          if (item == group->init.deep)
+            member = anonymousStructForField (SPEC_STRUCT (type), field);
+          else if (member != anonymousStructForField (SPEC_STRUCT (type), field))
+            return NULL;
+          if (!member)
+            return NULL;
+        }
+
+  if (member)
+    *list = reorderIlist (member, group);
+  return member;
 }
 
 /*------------------------------------------------------------------*/

@@ -1100,6 +1100,29 @@ findStructField (symbol *fields, symbol *target)
   return NULL; /* not found */
 }
 
+/* Does a designator reach a union with promoted structure fields? */
+static bool
+designatesAnonymousStruct (sym_link *type, designation *d)
+{
+  for (; d; d = d->next)
+    {
+      if (IS_ARRAY (type) && d->type == DESIGNATOR_ARRAY)
+        type = type->next;
+      else if (IS_STRUCT (type) && d->type == DESIGNATOR_STRUCT)
+        {
+          symbol *field = findStructField (SPEC_STRUCT (type)->fields, d->designator.tag);
+          if (!field)
+            break;
+          type = field->type;
+        }
+      else
+        break;
+      if (IS_STRUCT (type) && SPEC_STRUCT (type)->anonStructs)
+        return true;
+    }
+  return false;
+}
+
 static int aggregateIsAutoVar = 0;
 
 /*-----------------------------------------------------------------*/
@@ -1112,7 +1135,11 @@ createIvalStruct (ast * sym, sym_link * type, initList * ilist, ast * rootValue)
   ast *lAst;
   symbol *sflds, *old_sflds, *ps;
   initList *iloop;
+  sym_link *member = anonymousStructInitializer (type, &ilist);
   sym_link *etype = getSpec (type);
+
+  if (member)
+    type = member;
 
   if (ilist && ilist->type != INIT_DEEP)
     {
@@ -1470,8 +1497,26 @@ createIval (ast * sym, sym_link * type, initList * ilist, ast * wid, ast * rootV
 {
   ast *rast = NULL;
 
+  /* A skipped static field needs no store. Keep the stores already built. */
+  if (ilist && ilist->type == INIT_HOLE)
+    ilist = NULL;
   if (!ilist && (!AST_SYMBOL (rootValue)->islocal || (omitStatic && SPEC_STAT (getSpec (type)))))
-    return NULL;
+    return wid;
+
+  /* Collect .address.high and .address.low (or [i].high and [i].low)
+     before zero-filling the missing fields of their shared subobject. A
+     union must select its alternative before reordering its own list. */
+  if (ilist && ilist->type == INIT_DEEP &&
+      (IS_ARRAY (type) || (IS_STRUCT (type) && SPEC_STRUCT (type)->type == STRUCT)))
+    {
+      initList *item;
+      for (item = ilist->init.deep; item; item = item->next)
+        if (designatesAnonymousStruct (type, item->designation))
+          {
+            ilist = reorderIlist (type, ilist);
+            break;
+          }
+    }
 
   /* if structure then    */
   if (IS_STRUCT (type))

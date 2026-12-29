@@ -979,6 +979,54 @@ def check_forward(cwd, cc, sim):
                     expect(dump(out, 0x4280, 6), expected, name + " callback addresses")
 
 
+def check_initializers(cwd, cc, sim, flags, mode=None):
+    """Check promoted members in CODE, initialized RAM and automatic variables."""
+    addr = compile_objects(cwd, cc, [*flags, *([mode] if mode else [])], ("initializers",))
+    data = image(cwd)
+    pointer = "01 45 c2" if mode else "c2 45 00"
+    word = "12 34 56 78" if mode == "--keil-data" else "78 56 34 12"
+    for name, text in (
+        ("rows", "a1 02 12 31 b1 a2 01 23 45 b2 a3 ff 56 78 b3 "
+                 "a4 00 ab 00 b4 a5 fe 21 43 b5 a6 " + pointer + " b6 "
+                 "a7 00 51 23 b7 a8 00 89 ab b8"),
+        ("alternatives", "11 22 00 00 00 44 55 00 28 66 00 00 " + word),
+    ):
+        block = bytes.fromhex(text)
+        expect(bytes(data[addr[name]+i] for i in range(len(block))), block, name + " in CODE")
+    base = addr["startup"]
+    out = simulate(cwd, sim, ["set mem xram 0x45c2 0x67", f"break {addr['stop']}", "step 50000",
+                              f"dump /h xram {base} {base+5} 6", "dump /h xram 0x4900 0x4916 23"])
+    expect(dump(out, base, 6), bytes.fromhex("01 43 21 00 00 99"), "initialized descriptors")
+    expect(dump(out, 0x4900, 23), bytes.fromhex("02 32 10 01 67 cd fe 00 67 00 ab 00 "
+                                              "a7 00 67 23 b7 00 00 00 00 89 67"),
+           "DATA and local descriptors")
+
+
+def check_initializer_errors(cwd, cc):
+    """A promoted struct still has a bound and counts as one union alternative."""
+    source = cwd / "badinit.c"
+    for decl, error in (
+        ("Descriptor x = { 1, 2, 3, 4 };", 68),
+        ("Descriptor x = { { 1, 2, 3, 4 } };", 68),
+        ("Descriptor x = { { 1, 2, 3 }, 4 };", 68),
+        ("Descriptor x = { .missing = 1 };", 26),
+        ("Descriptor x = { { .missing = 1 } };", 26),
+        ("Descriptor x = { { .low = 3, 4 } };", 68),
+        ("Descriptor x[2] = { [1].high = 2, [1].missing = 1 };", 26),
+        ("struct { Descriptor addr; U tail; } x = { .addr = { 1, 2, 3 }, 4, 5 };", 68),
+        ("Descriptor x = { .tag = 1, .tag = 2 };", 203),
+        ("Descriptor x = { .tag = 1, .bytes = { 2, 3, 4 } };", 147),
+        ("union { U a, b; } x = { 1, 2 };", 147),
+    ):
+        for context in ("const __code %s", "void f(void) { volatile %s (void)x; }"):
+            source.write_text("typedef unsigned char U;\n"
+                              "typedef union { struct { U tag, high, low; }; U bytes[3]; } Descriptor;\n"
+                              + context % decl + "\n")
+            out = run(cwd, cc, "-mmcs51", "--std-sdcc11", "--Werror", "-c", source.name, reject=True)
+            if f"error {error}:" not in out:
+                raise AssertionError(f"{context % decl} expected error {error}\n{out}")
+
+
 def check_constants(cwd, cc, sim, flags, mode):
     """Check the selector and address bytes independently of C round trips."""
     (cwd / "locations.c").write_text("""

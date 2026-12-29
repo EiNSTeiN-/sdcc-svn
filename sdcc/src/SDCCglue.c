@@ -1897,6 +1897,17 @@ void
 printIval (symbol * sym, sym_link * type, initList * ilist, struct dbuf_s *oBuf, bool check)
 {
   sym_link *itype;
+  sym_link *member = anonymousStructInitializer (type, &ilist);
+
+  if (member)
+    {
+      int padding = getSize (type) - getSize (member);
+
+      printIvalStruct (sym, member, ilist, oBuf);
+      while (padding-- > 0)
+        dbuf_tprintf (oBuf, "\t!db !constbyte\n", 0);
+      return;
+    }
 
   /* Handle designated initializers */
   if (ilist && ilist->type==INIT_DEEP)

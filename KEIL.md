@@ -1,6 +1,6 @@
 # Keil C51 support for the SDCC 8051 compiler
 
-Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com/mjagdis-imports/sdcc-svn/commit/6efc37c8f), the revision used by the reference toolchain. The ABI and placement features are opt-in. The MCS-51 code generator [restores borrowed pointers](#preserving-live-pointers-across-an-indirect-store) in all data layouts. The linker also corrects the [page check for short transfers](#page-local-calls) in ordinary links. The compiler still emits ASxxxx XH3 objects.
+Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com/mjagdis-imports/sdcc-svn/commit/6efc37c8f), the revision used by the reference toolchain. The ABI and placement features are opt-in. All layouts support [anonymous structure initializers](#initializing-an-anonymous-structure-in-a-union). The MCS-51 code generator [restores borrowed pointers](#preserving-live-pointers-across-an-indirect-store) in all data layouts. The linker also corrects the [page check for short transfers](#page-local-calls) in ordinary links. The compiler still emits ASxxxx XH3 objects.
 
 ## Roadmap
 
@@ -147,6 +147,30 @@ void write_any(volatile uint8_t *p, uint8_t v) { *p = v; }
 ```
 
 All three functions can take `&bytes[0]`. The known-space load uses `MOVX` directly. The generic load calls `__gptrget` with the address in DPTR and the selector in B. The byte is returned in A. The matching store calls `__gptrput` with the byte in A. The runtime preserves B, DPTR, active R0 and carry. Comparison uses `___gptr_cmp` and includes the selector. These are SDCC internal helper interfaces. The data flags alone retain SDCC's function argument and return convention.
+
+### Initializing an anonymous structure in a union
+
+Use a pointer when the destination has a C declaration. Some table entries have a literal selector and address bytes instead. An anonymous structure lets the same descriptor represent either kind of entry.
+
+```c
+#include <stdint.h>
+
+typedef union {
+    struct { uint8_t tag, high, low; };
+    volatile uint8_t *pointer;
+} Descriptor;
+
+volatile __xdata __at(0x45c2) uint8_t payload;
+const __code Descriptor table[] = {
+    { 2, 0x12, 0x31 },
+    { .high = 0x56, .low = 0x78 },
+    { .pointer = &payload }
+};
+```
+
+The first two rows emit `02 12 31` and `00 56 78` in every layout. Each byte field occupies its declared position. The third row emits `.byte #0x01, (_payload >> 8), _payload` with `--keil-generic-pointers` or `--keil-data`. That resolves to `01 45 c2`. The default layout emits `c2 45 00`. Each descriptor occupies three bytes.
+
+SDCC now initializes the anonymous structure as a single union member. It also accepts `{ { 2, 0x12, 0x31 } }` and groups nested designators such as `.address.high` and `.address.low` before zeroing omitted fields. Initializing a fourth field or mixing members of different alternatives still produces a diagnostic. The [descriptor fixture](sdcc/support/keil/initializers.c) checks CODE tables, initialized XDATA and DATA, and automatic variables across all six models.
 
 ### Arguments on the internal stack
 
