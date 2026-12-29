@@ -135,6 +135,31 @@ void write_any(volatile uint8_t *p, uint8_t v) { *p = v; }
 
 All three functions can take `&bytes[0]`. The known-space load uses `MOVX` directly. The generic load calls `__gptrget` with the address in DPTR and the selector in B. The byte is returned in A. The matching store calls `__gptrput` with the byte in A. The runtime preserves B, DPTR, active R0 and carry. Comparison uses `___gptr_cmp` and includes the selector. These are SDCC internal helper interfaces. The data flags alone retain SDCC's function argument and return convention.
 
+### Passing addresses to a packed interface
+
+For a function taking a generic pointer, pass `&bytes[0]` directly. Some existing interfaces take a 32-bit integer that contains the C51 selector and address. Under either C51 pointer option, cast the memory-specific pointer directly to `uint32_t` at that boundary.
+
+```c
+extern void consume(const volatile uint8_t *);
+extern void consume_packed(uint32_t);
+
+void forward(void)
+{
+    consume(&bytes[0]);
+    consume_packed((uint32_t)&bytes[0]);
+}
+
+const uint32_t __code offsets[] = { (uint32_t)bytes, (uint32_t)&bytes[1] };
+```
+
+For the ordinary SDCC argument convention, the first call receives B = 01h and DPTR = 42feh. The second receives the same three bytes and A = 00h. The first table entry is the integer `0x000142feUL`. In `--keil-data` the assembler emits `.byte #0x00, #0x01, (_bytes >> 8), _bytes`. In `--keil-generic-pointers` that integer occupies `fe 42 01 00`. A generic pointer object occupies `01 42 fe` in both modes.
+
+An explicit `(uint16_t)&bytes[0]` keeps only the address. If an existing helper returns a word known to designate XDATA, `(uint32_t)(volatile uint8_t __xdata *)word` restores the selector. An address of zero in XDATA gives `0x00010000UL`. Pass integer zero for a packed null. Keep the original selector on a pointer whose memory space varies at runtime.
+
+[The conversion tests](sdcc/support/keil/constants.c) cover literals, propagated values, runtime inputs, separate definitions, CODE records and XDATA initializers. A PDATA address uses the low byte of its symbol on the selected page. For a PDATA member at offset c2h the generic bytes are `fe 00 c2`, even when the linked symbol has a nonzero page byte. CODE addresses carry ffh. These rules apply to object pointers. Preserve the declared width and calling convention of callbacks.
+
+For static initializers, use a single cast of a named object address, array name or element address. SDCC can still reject nested casts and pointer arithmetic as nonconstant in that context. Keep a separate encoding for builds without `__SDCC_KEIL_GENERIC_POINTERS` if the receiving interface requires C51 bytes.
+
 ## Word fields and callbacks
 
 ```c

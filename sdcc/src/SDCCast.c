@@ -4962,7 +4962,14 @@ decorateType (ast *tree, RESULT_TYPE resultType, bool reduceTypeAllowed)
           if (!IS_PTR (LTYPE (tree)))
             {
               tree->type = EX_VALUE;
-              tree->opval.val = valCastLiteral (LTYPE (tree), floatFromVal (valFromType (RTYPE (tree))), (TYPE_TARGET_ULONGLONG) ullFromVal (valFromType (RTYPE (tree))));
+              if (keilPackedPointer (LTYPE (tree), RTYPE (tree)))
+                {
+                  unsigned long long tag = pointerTypeToGPByte (DCL_TYPE (RTYPE (tree)), NULL, NULL);
+                  unsigned long long packed = ullFromVal (valFromType (RTYPE (tree))) | (tag << (8 * (GPTRSIZE - 1)));
+                  tree->opval.val = valCastLiteral (LTYPE (tree), packed, packed);
+                }
+              else
+                tree->opval.val = valCastLiteral (LTYPE (tree), floatFromVal (valFromType (RTYPE (tree))), (TYPE_TARGET_ULONGLONG) ullFromVal (valFromType (RTYPE (tree))));
               TTYPE (tree) = tree->opval.val->type;
               tree->left = NULL;
               tree->right = NULL;
@@ -4987,7 +4994,9 @@ decorateType (ast *tree, RESULT_TYPE resultType, bool reduceTypeAllowed)
                   else
                     {
                       gpVal = pointerTypeToGPByte (DCL_TYPE (RTYPE (tree)), NULL, NULL);
-                      gpVal <<= getSize (RTYPE (tree)) * 8;
+                      /* PDATA has a one-byte address but the C51 selector
+                         still follows both bytes of a generic address. */
+                      gpVal <<= (options.keil_gptr ? GPTRSIZE - 1 : getSize (RTYPE (tree))) * 8;
                       gpVal &= mask;
                     }
                 }

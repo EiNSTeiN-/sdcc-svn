@@ -1266,7 +1266,7 @@ algebraicOpts (iCode * ic, eBBlock * ebp)
           if (IS_OP_LITERAL (IC_RIGHT (ic)))
             {
               double litval = operandLitValue (IC_RIGHT (ic));
-              if (IS_GENPTR(ctype) && IS_PTR(otype))
+              if ((IS_GENPTR (ctype) && IS_PTR (otype)) || keilPackedPointer (ctype, otype))
                 {
                   unsigned long gpVal = 0;
                   const char *name = IS_SYMOP (IC_RESULT (ic)) ? OP_SYMBOL (IC_RESULT (ic))->name : NULL;

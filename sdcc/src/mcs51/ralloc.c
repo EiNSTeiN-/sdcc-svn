@@ -3224,7 +3224,10 @@ packRegisters (eBBlock ** ebpp, int blockno)
         {
           sym_link *to_type = operandType (IC_LEFT (ic));
           sym_link *from_type = operandType (IC_RIGHT (ic));
-          if (IS_PTR (to_type) && IS_PTR (from_type))
+          /* Reusing a full linker address would retain its page byte.
+             Let genCast zero-extend a one-byte C51 offset instead. */
+          if (IS_PTR (to_type) && IS_PTR (from_type) &&
+              !(options.keil_gptr && IS_SMALL_PTR (from_type) && !IS_SMALL_PTR (to_type)))
             {
               OP_SYMBOL (IC_RESULT (ic))->remat = 1;
               OP_SYMBOL (IC_RESULT (ic))->rematiCode = ic;

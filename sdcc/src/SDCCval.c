@@ -3043,6 +3043,10 @@ valCastLiteral (sym_link * dtype, double fval, TYPE_TARGET_ULONGLONG llval)
   /* it will be an unsigned long                      */
   if (!IS_SPEC (val->type))
     {
+      /* A propagated integer cast must narrow before another cast
+         supplies the selector or widens the address. */
+      if (options.keil_gptr && IS_PTR (val->type) && !IS_FUNCPTR (val->type))
+        l &= (1ull << (8 * getSize (val->type))) - 1;
       SPEC_CVAL (val->etype).v_ulong = (TYPE_TARGET_ULONG) l;
       return val;
     }
@@ -3309,7 +3313,8 @@ valForArray (ast * arrExpr)
         DCL_TYPE (val->type) = CPOINTER;
       else if (SPEC_SCLS (arrExpr->left->etype) == S_XDATA)
         DCL_TYPE (val->type) = FPOINTER;
-      else if (SPEC_SCLS (arrExpr->left->etype) == S_XSTACK)
+      else if (SPEC_SCLS (arrExpr->left->etype) == S_XSTACK ||
+               (options.keil_gptr && SPEC_SCLS (arrExpr->left->etype) == S_PDATA))
         DCL_TYPE (val->type) = PPOINTER;
       else if (SPEC_SCLS (arrExpr->left->etype) == S_IDATA)
         DCL_TYPE (val->type) = IPOINTER;
@@ -3412,7 +3417,8 @@ valForStructElem (ast * structT, ast * elemT)
         DCL_TYPE (val->type) = CPOINTER;
       else if (SPEC_SCLS (structT->etype) == S_XDATA)
         DCL_TYPE (val->type) = FPOINTER;
-      else if (SPEC_SCLS (structT->etype) == S_XSTACK)
+      else if (SPEC_SCLS (structT->etype) == S_XSTACK ||
+               (options.keil_gptr && SPEC_SCLS (structT->etype) == S_PDATA))
         DCL_TYPE (val->type) = PPOINTER;
       else if (SPEC_SCLS (structT->etype) == S_IDATA)
         DCL_TYPE (val->type) = IPOINTER;

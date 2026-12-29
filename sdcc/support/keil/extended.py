@@ -944,6 +944,53 @@ def check_forward(cwd, cc, sim):
                     expect(dump(out, 0x4280, 6), expected, name + " callback addresses")
 
 
+def check_constants(cwd, cc, sim, flags, mode):
+    """Check the selector and address bytes independently of C round trips."""
+    (cwd / "locations.c").write_text("""
+#include <stdint.h>
+typedef struct { uint8_t a, b; } Pair;
+__sfr __at(0xb1) PSBANK;
+__xdata __at(0x45c1) uint8_t bytes[4];
+__pdata __at(0x12c1) uint8_t window[4];
+__pdata __at(0x12d0) Pair fields;
+__code __at(0x6afe) uint8_t lookup[4] = {1, 2, 3, 4};
+__data __at(0x61) uint8_t direct;
+__idata __at(0xb4) uint8_t internal;
+""")
+    run(cwd, cc, *flags, mode, "-c", HERE / "constants.c")
+    run(cwd, cc, *flags, mode, "-c", "locations.c")
+    run(cwd, cc, *flags, mode, "-o", "app.ihx", "locations.rel", "constants.rel")
+    addr, data = symbols(cwd), image(cwd)
+    order = "big" if mode == "--keil-data" else "little"
+    values = [0x0145c2, 0xfe00c2, 0xfe00d1, 0xff6aff, 0x61, 0xb4, 0xfe00c2, 0x010000, 0]
+
+    def packed(items, size=4, endian=order):
+        return b"".join(n.to_bytes(size, endian) for n in items)
+
+    for name, block in (("locations", packed(values, 3, "big")),
+                        ("numbers", packed(values + [0x0145c1, 0xfe00c1, 0xff6afe])),
+                        ("words", packed([0x45c2, 0xc2], 2))):
+        expect(bytes(data[addr[name]+i] for i in range(len(block))), block, name + " in CODE")
+    checks = {addr["startup"]: packed([values[0], values[2]]),
+              0x4400: packed([values[0]]*3 + [values[1]]*3 + [0x01ffff, 0xfe00ff, 0xc2, values[2]]),
+              0x4430: packed([values[1]]*3 + [values[0]], 3, "big")}
+    out = simulate(cwd, sim, [f"break {addr['stop']}", "step 50000"] +
+                   [f"dump /h xram {a} {a+len(b)-1} {len(b)}" for a, b in checks.items()])
+    if f"Stop at 0x{addr['stop']:06x}:" not in out:
+        raise AssertionError(out[-800:])
+    for a, block in checks.items():
+        expect(dump(out, a, len(block)), block, f"pointer conversions at {a:04x}")
+
+    # A mutable pointer's value is not a link-time address.
+    (cwd / "variable.c").write_text("""
+extern unsigned char __xdata *ptr;
+const unsigned long __code bad[] = { (unsigned long)ptr };
+""")
+    msg = run(cwd, cc, *flags, mode, "-c", "variable.c", reject=True)
+    if "Initializer element is not a constant expression" not in msg:
+        raise AssertionError(msg)
+
+
 def check_indexed(cwd, cc, sim):
     """Return a relocated XDATA address, with and without its generic tag."""
     flags = ["-mmcs51", "--model-large", "--stack-auto", "--std-sdcc11", "--opt-code-size",

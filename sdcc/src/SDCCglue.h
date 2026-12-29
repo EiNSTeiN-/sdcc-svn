@@ -38,6 +38,7 @@ extern set *publics;
 extern set *strSym;
 
 int pointerTypeToGPByte (const int p_type, const char *iname, const char *oname);
+bool keilPackedPointer (sym_link *target, sym_link *source);
 
 int isTargetKeyword (const char *s);
 

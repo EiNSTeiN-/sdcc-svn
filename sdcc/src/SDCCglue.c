@@ -643,7 +643,9 @@ initPointer (initList *ilist, sym_link *toType, int showError)
           printFromToType (expr->left->ftype, toType);
         }
       val = initValPointer (expr->right);
-      if (val)
+      /* Keep the source width and selector for integer relocations. */
+      if (val && !(options.keil_gptr && IS_INT (expr->left->ftype) &&
+                   IS_PTR (val->type) && !IS_FUNCPTR (val->type)))
         {
           DECLARATOR_TYPE dcl_type = DCL_TYPE (val->type);
           val->type = expr->left->ftype;
@@ -905,7 +907,9 @@ printGPointerType (struct dbuf_s *oBuf, const char *iname, const char *oname, in
     }
   else
     {
-      if (options.keil_gptr)
+      if (options.keil_gptr && (type == PPOINTER || type == IPOINTER || type == POINTER))
+        dbuf_printf (oBuf, "\t.byte #0x%02x, #0x00, %s\n", byte, iname);
+      else if (options.keil_gptr)
         dbuf_printf (oBuf, "\t.byte #0x%02x, (%s >> 8), %s\n", byte, iname, iname);
       else
         {
@@ -913,6 +917,16 @@ printGPointerType (struct dbuf_s *oBuf, const char *iname, const char *oname, in
           dbuf_printf (oBuf, ",#0x%02x\n", byte);
         }
     }
+}
+
+/* genCast widens a memory-specific pointer to a full C51 triple
+   when the integer result can hold it. Keep the same selector during
+   constant folding, propagation and symbol relocation. */
+bool
+keilPackedPointer (sym_link *target, sym_link *source)
+{
+  return options.keil_gptr && IS_INT (target) && getSize (target) >= GPTRSIZE &&
+    (IS_FARPTR (source) || IS_SMALL_PTR (source) || (IS_CODEPTR (source) && !IS_FUNCPTR (source)));
 }
 
 /*-----------------------------------------------------------------*/
@@ -928,24 +942,28 @@ printIvalType (symbol * sym, sym_link * type, initList * ilist, struct dbuf_s *o
   if (ilist && (ilist->type == INIT_DEEP))
     ilist = ilist->init.deep;
 
-  if (!(val = list2val (ilist, FALSE)))
+  /* list2val looks past a cast and can return the array itself.
+     Resolve its address just as for an explicit &array[0]. */
+  if (!(val = list2val (ilist, FALSE)) ||
+      (options.keil_gptr && IS_INT (type) && IS_ARRAY (val->type) && IS_CAST_OP (ilist->init.node)))
     {
-      if (!!(val = initPointer (ilist, type, 0)))
+      if ((val = initPointer (ilist, type, 0)))
         {
-          int i, size = getSize (type), le = port->little_endian, top = (options.model == MODEL_FLAT24) ? 3 : 2;;
+          int i, size = getSize (type), le = port->little_endian, top = (options.model == MODEL_FLAT24) ? 3 : 2;
+          int tag = -1;
+          if (options.keil_gptr && IS_SMALL_PTR (val->type))
+            top = getSize (val->type);
+          if (keilPackedPointer (type, val->type))
+            tag = pointerTypeToGPByte (DCL_TYPE (val->type), val->name, sym->name);
           dbuf_printf (oBuf, "\t.byte ");
           for (i = (le ? 0 : size - 1); le ? (i < size) : (i > -1); i += (le ? 1 : -1))
             {
-              if (i == 0)
-			    if (val->name && strlen (val->name) > 0)
-                  dbuf_printf (oBuf, "%s", val->name);
-				else
-                  dbuf_printf (oBuf, "#0x00");
-              else if (0 < i && i < top)
-			    if (val->name && strlen (val->name) > 0)
-                  dbuf_printf (oBuf, "(%s >> %d)", val->name, i * 8);
-				else
-                  dbuf_printf (oBuf, "#0x00");
+              if (i == 0 && *val->name)
+                dbuf_printf (oBuf, "%s", val->name);
+              else if (tag >= 0 && i == GPTRSIZE - 1)
+                dbuf_tprintf (oBuf, "!immedbyte", tag);
+              else if (i > 0 && i < top && *val->name)
+                dbuf_printf (oBuf, "(%s >> %d)", val->name, i * 8);
               else
                 dbuf_printf (oBuf, "#0x00");
               if (i == (le ? (size - 1) : 0))
@@ -1434,7 +1452,11 @@ printIvalArray (symbol * sym, sym_link * type, initList * ilist, struct dbuf_s *
             }
         }
       /* char *p = {"abc"}; */
-      if ((IS_CHAR (type->next) || IS_INT (type->next)) && ilist->type == INIT_DEEP && ilist->init.deep && ilist->init.deep->type == INIT_NODE)
+      /* A cast of a linked address in the first slot needs the
+         per-element relocation below. */
+      if ((IS_CHAR (type->next) || IS_INT (type->next)) && ilist->type == INIT_DEEP &&
+          ilist->init.deep && ilist->init.deep->type == INIT_NODE &&
+          !(options.keil_gptr && IS_INT (type->next) && IS_CAST_OP (ilist->init.deep->init.node)))
         {
           val = list2val (ilist->init.deep, TRUE);
           if (!val)

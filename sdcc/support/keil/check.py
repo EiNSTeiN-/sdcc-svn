@@ -480,7 +480,8 @@ def main():
     from extended import (check_blocks, check_block_errors, check_indirect_blocks, check_trailing,
                           check_banks, check_bank_errors, check_moves, check_named, check_named_errors,
                           check_groups, check_combined, check_slot_byte, check_queue, check_forward,
-                          check_sampled, check_fields, check_shift, check_pass, check_polled, check_indexed)
+                          check_sampled, check_fields, check_shift, check_pass, check_polled, check_indexed,
+                          check_constants)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
     parser.add_argument("--sim", default="s51")
@@ -502,6 +503,7 @@ def main():
                     if mode == MODES[0] and peep:
                         check_ordinary(cwd, args.cc, args.sim, flags)
                     check_objects(cwd, args.cc, args.sim, flags, mode)
+                    check_constants(cwd, args.cc, args.sim, flags, mode)
                     check_runtime(cwd, args.cc, args.sim, flags, mode)
                     if model != "huge":
                         check_registers(cwd, args.cc, args.sim, flags, mode)
