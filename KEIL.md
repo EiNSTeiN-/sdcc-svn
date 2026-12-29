@@ -559,6 +559,12 @@ volatile Record __xdata *at_byte(uint8_t i) __keil __keil_regs(AR1, ACC)
     return (volatile Record __xdata *)((uint16_t)records + (uint16_t)i * sizeof(Record));
 }
 
+volatile Record __xdata *at_dptr(uint8_t i)
+    __keil __keil_regs(DPTR, ACC) __preserves_regs(r6, r7)
+{
+    return (volatile Record __xdata *)((uint16_t)records + (uint16_t)i * sizeof(Record));
+}
+
 volatile Record *convert(uint8_t i) __keil __keil_regs(R321, ACC)
 {
     return at_byte(i);
@@ -567,7 +573,7 @@ volatile Record *convert(uint8_t i) __keil __keil_regs(R321, ACC)
 
 Define `volatile __xdata __at(0x41fe) Record records[4];` in the storage owner. The [indexed address test](sdcc/support/keil/indexed.c) links the helpers with that [separate owner and caller](sdcc/support/keil/extended.py). Keep the integer calculation where the device can supply an out-of-range index. It wraps modulo 65536 without forming an out-of-bounds C array subscript. The resulting address still needs to be valid before a dereference.
 
-With `-mmcs51 --model-large --stack-auto --std-sdcc11 --opt-code-size --keil-data --fomit-frame-pointer --function-sections`, the two functions share this calculation. The linker supplies the low and high bytes of `_records`. The index arrives in ACC. No record bytes are read.
+With `-mmcs51 --model-large --stack-auto --std-sdcc11 --opt-code-size --keil-data --fomit-frame-pointer --function-sections`, `at_byte` and `at_index` share this calculation. The linker supplies the low and high bytes of `_records`. The index arrives in ACC. No record bytes are read.
 
 ```asm
     mov  b,#0xeb
@@ -583,6 +589,8 @@ With `-mmcs51 --model-large --stack-auto --std-sdcc11 --opt-code-size --keil-dat
 | `at_byte` | `ret` | 12 |
 | `at_index` | `mov r2,a`, `mov r3,#0x01`, `ret` | 15 |
 | `convert` | Entire body is `lcall _at_byte`, `mov r2,a`, `mov r3,#0x01`, `ret` | 7 |
+
+For `at_dptr`, SDCC replaces `mov r1,a` above with `mov dpl,a` and finishes with `mov dph,a`, `ret`. The 15-byte lookup leaves the address ready for `movx a,@dptr`. It uses only ACC, B, DPTR and flags. The caller can keep two samples in active R6 and R7 across the call, even outside register bank zero.
 
 For index 1 the low-byte addition carries. The resulting address is 42e9h and the generic result is `01 42 e9`. A direct same-page [short call](#link-time-relaxation) saves one more byte in `convert`. If an existing entry returns `uint16_t` in `AR1`, write `return (volatile Record __xdata *)as_word(i);` in a generic-pointer caller. The intermediate type selects XDATA. A CODE conversion selects a different tag.
 
@@ -742,9 +750,51 @@ Mark every compiled function that must follow the caller's PSW, including the re
     xch  a,r7
 ```
 
-Use `__preserves_regs` with an explicit `__keil __keil_regs(...)` signature. List active R0 through R7 in either case. A saved register can carry an input. Overlap with a result is an error. Each saved register costs one internal stack byte in addition to live spills and return addresses. The compiler saves the registers before moving SFR inputs and restores them in reverse order after publishing the result. A bank gate with an ACC input also needs a free, unpreserved register. The linker checks that caller and callee declarations agree. Imported CODE must honor its own declaration. The caller still saves live temporaries conservatively.
+Use `__preserves_regs` with an explicit `__keil __keil_regs(...)` signature. List active R0 through R7 in either case. A saved register can carry an input. Overlap with a result is an error. Each actual save costs one internal stack byte in addition to live spills and return addresses. When saves are needed, the compiler saves the registers before moving SFR inputs and restores them in reverse order after publishing the result. A bank gate with an ACC input also needs a free, unpreserved register. The linker checks that caller and callee declarations agree. Imported CODE must honor its own declaration.
+
+A direct C51 call can omit the caller's save of a live R2 through R7 if the named callee preserves it and argument setup leaves it intact. For example, `return lookup(sample + 1) ^ sample;` can keep `sample` in R7 when `lookup` takes ACC and preserves R7. Passing the incremented value in R7 itself still requires saving the original. The optimization requires all inputs in registers or literals, with a register result or none. SDCC keeps the conservative saves for R0 and R1, indirect calls, bank gates and `--no-peep`.
 
 Keep literal DATA accesses explicit. In `step`, `fixed_count` is volatile DATA 07h and the separate count follows active R7. In a nonzero bank the fixed byte can stay nonzero as R7 decreases. Only bank zero aliases the two. The same rule applies to a literal save of DATA 03h, 02h and 01h while reloading an active generic pointer. Preserve any bank-dependent choice of destination in the C logic or call the original helper with its declared ABI. A register annotation alone cannot infer that choice.
+
+### Returning a byte with the incoming high byte
+
+The [preservation tests](sdcc/support/keil/preserved.c) show how one worker can serve callers with different return conventions. The worker takes the same pointer and length and returns a byte in DPL. Its contract allows it to overwrite R4.
+
+```c
+typedef volatile uint8_t *byte_ptr;
+extern uint8_t worker(byte_ptr, uint16_t)
+    __keil __keil_regs(DPL, R321, R45) __keil_entry(0x2300);
+
+uint8_t send_byte(byte_ptr p, uint16_t length)
+    __keil __keil_regs(R7, R321, R45) __preserves_regs(r4)
+{
+    return worker(p, length);
+}
+
+uint16_t send_word(byte_ptr p, uint16_t length)
+    __keil __keil_regs(R47, R321, R45)
+{
+    return (length & 0xff00u) | worker(p, length);
+}
+```
+
+With the queue flags above, each function takes 14 bytes. Both use one internal stack byte for the high byte of `length`, plus the return address of the call.
+
+```asm
+    xch  a,r4
+    push acc
+    xch  a,r4
+    lcall _worker
+    mov  r7,dpl
+    xch  a,r4
+    pop  acc
+    xch  a,r4
+    ret
+```
+
+If the worker returns in R7, both bodies shrink to 12 bytes. If it also preserves R4, either wrapper can become a three-byte `ljmp`. For example, replacing `worker(p, length)` in `send_word` with `send_byte(p, length)` emits `ljmp _send_byte`. The caller still sees the original high byte and the new low byte.
+
+This forwarding requires a frameless function, unchanged arguments in the same named groups and a direct call. The callee must honor every preservation promise made by the wrapper. Combining a word requires the exact high-byte mask, an unsigned word input with its high byte already in the correct register, and an unsigned byte result. An adjusted length, another mask, a bank gate, `--debug` or `--no-peep` takes the general path.
 
 ### Saving a pointer before testing a flag
 

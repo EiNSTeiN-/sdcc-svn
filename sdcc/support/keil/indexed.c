@@ -18,6 +18,12 @@ volatile Record __xdata *at_byte(uint8_t i) __keil __keil_regs(AR1, ACC)
     return (volatile Record __xdata *)((uint16_t)records + (uint16_t)i * sizeof(Record));
 }
 
+volatile Record __xdata *at_dptr(uint8_t i)
+    __keil __keil_regs(DPTR, ACC) __preserves_regs(r6, r7)
+{
+    return (volatile Record __xdata *)((uint16_t)records + (uint16_t)i * sizeof(Record));
+}
+
 volatile Record *as_pointer(uint8_t i) __keil __keil_regs(R321, ACC)
 {
     uint16_t address = (uint16_t)records + (uint16_t)i * sizeof(Record);

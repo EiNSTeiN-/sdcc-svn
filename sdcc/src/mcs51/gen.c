@@ -2434,6 +2434,68 @@ xstackRegisters (bitVect * rsave, bool push, int count, char szRegs[32])
   return mask ^ 0xFF;           //invert all bits for jbc
 }
 
+static bool c51InRegisters (operand *);
+
+/* Saving and restoring must agree even when argument preparation
+   consumes the SEND set between them. Use the call's fixed layout
+   and iCode operands, which are available on both visits. */
+static bitVect *
+callSaveMask (iCode *ic)
+{
+  bitVect *rsave;
+  sym_link *callee;
+  iCode *send;
+  unsigned inputs = 0, nargs = 0;
+
+  if (IFFUNC_CALLEESAVES (_G.currentFunc->type))
+    {
+      /* save all registers if the caller is callee_saves and the callee is not */
+      rsave = bitVectCopy (mcs51_allBankregs ());
+      if (!inExcludeList ("bits"))
+        {
+          rsave = bitVectUnion (rsave, mcs51_allBitregs ());
+          BitBankUsed = 1;
+        }
+    }
+  else
+    /* save only the registers in use at this time */
+    rsave = bitVectCopy (ic->rMask);
+  /* but skip the ones for the result */
+  rsave = bitVectCplAnd (rsave, mcs51_rUmaskForOp (IC_RESULT (ic)));
+
+  /* The callee preserves the values at entry. Setting up an argument
+     can overwrite the caller's earlier value. Trust only direct calls
+     with a complete set of register or literal inputs, and keep R0/R1
+     available for indirect addressing. */
+  if (options.nopeep || options.useXstack || ic->op != CALL || ic->parmBytes ||
+      !FUNC_ISKEIL (_G.currentFunc->type) || IFFUNC_CALLEESAVES (_G.currentFunc->type) ||
+      !IS_TRUE_SYMOP (IC_LEFT (ic)) || !IS_FUNC (operandType (IC_LEFT (ic))))
+    return rsave;
+  callee = operandType (IC_LEFT (ic));
+  if (!FUNC_ISKEIL (callee) || !FUNC_KEIL_RESULT (callee) || FUNC_KEIL_GATE (callee) ||
+      (IC_RESULT (ic) && !c51InRegisters (IC_RESULT (ic))))
+    return rsave;
+  for (int i = 1; i <= 3 && FUNC_KEIL_LAYOUT (callee)[i]; i++)
+    {
+      const struct keil_registers *g = &keilRegisters[FUNC_KEIL_LAYOUT (callee)[i]];
+      nargs++;
+      for (int j = 0; j < g->width; j++)
+        inputs |= 1u << g->reg[j];
+    }
+  for (send = ic->prev; send && send->op == SEND; send = send->prev)
+    {
+      if (!nargs || send->argreg < C51_NAMED_BASE ||
+          (!c51InRegisters (IC_LEFT (send)) && !isOperandLiteral (IC_LEFT (send))))
+        return rsave;
+      nargs--;
+    }
+  if (!nargs)
+    for (int i = 2; i < 8; i++)
+      if (callee->funcAttrs.preserved_regs[i] && !(inputs & (1u << i)))
+        bitVectUnSetBit (rsave, R0_IDX - i);
+  return rsave;
+}
+
 /*-----------------------------------------------------------------*/
 /* saveRegisters - will look for a call and save the registers     */
 /*-----------------------------------------------------------------*/
@@ -2468,22 +2530,7 @@ saveRegisters (iCode * lic)
         return;
     }
 
-  if (IFFUNC_CALLEESAVES (_G.currentFunc->type))
-    {
-      /* save all registers if the caller is callee_saves and the callee is not */
-      rsave = bitVectCopy (mcs51_allBankregs ());
-      if (!inExcludeList ("bits"))
-        {
-          rsave = bitVectUnion (rsave, mcs51_allBitregs ());
-          BitBankUsed = 1;
-        }
-    }
-  else
-    /* save only the registers in use at this time */
-    rsave = bitVectCopy (ic->rMask);
-  /* but skip the ones for the result */
-  rsave = bitVectCplAnd (rsave, mcs51_rUmaskForOp (IC_RESULT (ic)));
-
+  rsave = callSaveMask (ic);
   ic->regsSaved = 1;
   if (options.useXstack)
     {
@@ -2605,21 +2652,7 @@ unsaveRegisters (iCode * ic)
   int i;
   bitVect *rsave;
 
-  if (IFFUNC_CALLEESAVES (_G.currentFunc->type))
-    {
-      /* restore all registers if the caller is callee_saves and the callee is not */
-      rsave = bitVectCopy (mcs51_allBankregs ());
-      if (!inExcludeList ("bits"))
-        {
-          rsave = bitVectUnion (rsave, mcs51_allBitregs ());
-          BitBankUsed = 1;
-        }
-    }
-  else
-    /* restore only the registers in use at this time */
-    rsave = bitVectCopy (ic->rMask);
-  /* but skip the ones for the result */
-  rsave = bitVectCplAnd (rsave, mcs51_rUmaskForOp (IC_RESULT (ic)));
+  rsave = callSaveMask (ic);
 
   if (options.useXstack)
     {
@@ -3706,6 +3739,13 @@ c51CanForwardResult (iCode *call, sym_link *callee)
 static bool c51ForwardToCall (iCode *, sym_link *);
 static bool c51ForwardArgs (iCode *, bool);
 
+static void
+emitDirectCall (iCode *ic, sym_link *type)
+{
+  symbol *target = OP_SYMBOL (IC_LEFT (ic));
+  emitcode (FUNC_ACALL (type) ? "acall" : "lcall", "%s", target->rname[0] ? target->rname : target->name);
+}
+
 /*-----------------------------------------------------------------*/
 /* genCall - generates a call statement                            */
 /*-----------------------------------------------------------------*/
@@ -3799,8 +3839,7 @@ genCall (iCode * ic)
         }
       else
         {
-          emitcode (FUNC_ACALL (dtype) ? "acall" : "lcall", "%s", (OP_SYMBOL (IC_LEFT (ic))->rname[0] ?
-                                    OP_SYMBOL (IC_LEFT (ic))->rname : OP_SYMBOL (IC_LEFT (ic))->name));
+          emitDirectCall (ic, dtype);
         }
     }
 
@@ -4390,9 +4429,130 @@ c51WordTemp (operand *op)
     IS_UNSIGNED (operandType (op)) && operandSize (op) == 2;
 }
 
+/* Match the high half of (word & 0xff00u) | byte_call (...). The
+   high result register must already hold the high byte of word. */
+static iCode *
+c51HighByteMask (iCode *first, iCode *ic, int high)
+{
+  iCode *mask = IS_CAST_ICODE (ic) ? ic->next : ic;
+  operand *word;
+
+  if (!mask || mask->op != BITWISEAND || !IS_OP_LITERAL (IC_RIGHT (mask)) ||
+      operandLitValueUll (IC_RIGHT (mask)) != 0xff00 || !c51WordTemp (IC_RESULT (mask)))
+    return NULL;
+  word = IC_LEFT (mask);
+  /* Unsigned short and unsigned int have the same width here. */
+  if (ic != mask)
+    {
+      if (!c51WordTemp (word) || !isOperandEqual (IC_RESULT (ic), word))
+        return NULL;
+      word = IC_RIGHT (ic);
+    }
+  if (!c51WordTemp (word))
+    return NULL;
+  for (ic = first; ic->op == RECEIVE; ic = ic->next)
+    if (isOperandEqual (IC_RESULT (ic), word) && c51ArgByte (ic->argreg, 1, FALSE) == high)
+      return mask;
+  return NULL;
+}
+
+/* A frameless wrapper can forward its inputs in place. If it promises to
+   preserve a register, the callee must preserve that very register too.
+   For a combined word result we can instead save just the high byte. */
+static bool
+c51ForwardPreserved (symbol *sym, iCode *first)
+{
+  sym_link *t = sym->type, *callee;
+  const struct keil_registers *out = &keilRegisters[FUNC_KEIL_RESULT (t)], *low;
+  iCode *ic, *mask = NULL, *call, *ret;
+  unsigned inputs = 0;
+  bool preserve = FALSE, saveHigh = FALSE;
+
+  if (options.nopeep || options.debug || !first || sym->stack || sym->xstack ||
+      FUNC_KEIL_GATE (t) || FUNC_HASSTACKPARM (t) ||
+      IFFUNC_ISCRITICAL (t) || IFFUNC_ISISR (t) || IFFUNC_CALLEESAVES (t) || IFFUNC_ISNAKED (t))
+    return FALSE;
+  for (ic = first; ic && ic->op == RECEIVE; ic = ic->next)
+    {
+      if (ic->argreg < C51_NAMED_BASE || !c51InRegisters (IC_RESULT (ic)) || IS_OP_VOLATILE (IC_RESULT (ic)))
+        return FALSE;
+      inputs++;
+    }
+  if (!ic)
+    return FALSE;
+  if (ic->op != SEND)
+    {
+      if (out->width != 2 || out->reg[1] >= 8 || out->reg[0] >= 8 ||
+          !IS_INT (t->next) || !IS_UNSIGNED (t->next) ||
+          !(mask = c51HighByteMask (first, ic, out->reg[1])))
+        return FALSE;
+      ic = mask->next;
+    }
+  for (call = ic; call && call->op == SEND; call = call->next)
+    {
+      for (ic = first; ic->op == RECEIVE; ic = ic->next)
+        if (call->argreg == ic->argreg && isOperandEqual (IC_LEFT (call), IC_RESULT (ic)))
+          break;
+      if (ic->op != RECEIVE || !inputs)
+        return FALSE;
+      inputs--;
+    }
+  if (inputs || !call || call->op != CALL || !IS_TRUE_SYMOP (IC_LEFT (call)) || call->parmBytes)
+    return FALSE;
+  callee = operandType (IC_LEFT (call));
+  if (!IS_FUNC (callee) || !FUNC_ISKEIL (callee) || !FUNC_KEIL_RESULT (callee) ||
+      FUNC_KEIL_GATE (callee) || !IS_ITEMP (IC_RESULT (call)) || IS_OP_VOLATILE (IC_RESULT (call)))
+    return FALSE;
+  for (int i = 0; i < 8; i++)
+    if (t->funcAttrs.preserved_regs[i])
+      {
+        if (!callee->funcAttrs.preserved_regs[i])
+          return FALSE;
+        preserve = TRUE;
+      }
+  low = &keilRegisters[FUNC_KEIL_RESULT (callee)];
+  if (mask)
+    {
+      iCode *extend = call->next, *combine;
+      if (!IS_CHAR (callee->next) || !IS_UNSIGNED (callee->next) || low->width != 1 ||
+          (low->reg[0] != out->reg[0] && low->reg[0] < C51_ACC) ||
+          !IS_CAST_ICODE (extend) || !isOperandEqual (IC_RIGHT (extend), IC_RESULT (call)) ||
+          !c51WordTemp (IC_RESULT (extend)))
+        return FALSE;
+      combine = extend->next;
+      if (!combine || combine->op != '|' || !c51WordTemp (IC_RESULT (combine)) ||
+          !isOperandEqual (IC_LEFT (combine), IC_RESULT (mask)) ||
+          !isOperandEqual (IC_RIGHT (combine), IC_RESULT (extend)))
+        return FALSE;
+      saveHigh = !callee->funcAttrs.preserved_regs[out->reg[1]];
+      ret = c51ReturnedValue (combine);
+    }
+  else
+    {
+      if (!preserve || FUNC_KEIL_RESULT (t) != FUNC_KEIL_RESULT (callee))
+        return FALSE;
+      ret = c51ReturnedValue (call);
+    }
+  if (!ret || !ret->next->next || ret->next->next->op != ENDFUNCTION)
+    return FALSE;
+
+  genLine.lineElement.ic = call;
+  if (saveHigh)
+    pushReg (R0_IDX - out->reg[1], FALSE);
+  emitDirectCall (call, callee);
+  if (mask && low->reg[0] != out->reg[0])
+    emitcode ("mov", "r%d,%s", out->reg[0], c51RegName[low->reg[0]]);
+  if (saveHigh)
+    popReg (R0_IDX - out->reg[1], FALSE);
+  genLine.lineElement.ic = first->prev;
+  for (ic = first; ic != ret->next; ic = ic->next)
+    ic->generated = 1;
+  return TRUE;
+}
+
 /* Return a fixed XDATA base plus an unsigned byte index times a
-   byte-sized stride. The low result register holds the low sum while
-   A takes the high byte and B still holds the high product. Match the
+   byte-sized stride. DPL or an active register holds the low sum
+   while A takes the high byte and B holds the high product. Match the
    complete leaf before omitting the entry save and result shuffle. */
 static bool
 c51IndexedAddress (symbol *sym, iCode *first)
@@ -4407,7 +4567,8 @@ c51IndexedAddress (symbol *sym, iCode *first)
       c51ArgByte (first->argreg, 0, FALSE) != C51_ACC ||
       !IS_ITEMP (IC_RESULT (first)) || !IS_CHAR (operandType (IC_RESULT (first))) ||
       !IS_UNSIGNED (operandType (IC_RESULT (first))) || IS_OP_VOLATILE (IC_RESULT (first)) ||
-      (result->width != 2 && result->width != 3) || result->reg[0] >= 8 ||
+      (result->width != 2 && result->width != 3) ||
+      (result->reg[0] >= 8 && !(result->reg[0] == C51_DPL && result->reg[1] == C51_DPH)) ||
       sym->stack || sym->xstack || FUNC_HASSTACKPARM (t) || FUNC_KEIL_HOMED (t) ||
       IFFUNC_ISCRITICAL (t) || IFFUNC_ISISR (t) || IFFUNC_CALLEESAVES (t) || IFFUNC_ISNAKED (t))
     return FALSE;
@@ -4472,7 +4633,7 @@ c51IndexedAddress (symbol *sym, iCode *first)
   emitcode ("mul", "ab");
   genLine.lineElement.ic = sum;
   emitcode ("add", "a,%s", aopGet (ptr, 0, FALSE, FALSE));
-  emitcode ("mov", "r%d,a", result->reg[0]);
+  emitcode ("mov", "%s,a", c51RegName[result->reg[0]]);
   emitcode ("mov", "a,%s", aopGet (ptr, 1, FALSE, FALSE));
   emitcode ("addc", "a,b");
   freeAsmop (ptr, NULL, address, TRUE);
@@ -4534,9 +4695,10 @@ genFunction (iCode * ic)
 
   wassertl (_G.stack.pushed == 0, "stack over/underflow");
   wassertl (_G.stack.xpushed == 0, "xstack over/underflow");
-  /* These complete leaves write only declared results and scratch
-     SFRs. No register bank saves or result transfers are needed. */
-  _G.directKeilBody = FUNC_KEIL_RESULT (ftype) && (c51DptrStore (sym, ric) || c51IndexedAddress (sym, ric));
+  /* These complete bodies already honor their result and preservation
+     contracts. Skip the usual input saves and result transfers. */
+  _G.directKeilBody = FUNC_KEIL_RESULT (ftype) &&
+    (c51DptrStore (sym, ric) || c51IndexedAddress (sym, ric) || c51ForwardPreserved (sym, ric));
   /* Save before capturing SFR inputs into free active registers. Use
      the same bank-relative lowering as a spill across a call. */
   if (FUNC_KEIL_RESULT (ftype) && !_G.directKeilBody)

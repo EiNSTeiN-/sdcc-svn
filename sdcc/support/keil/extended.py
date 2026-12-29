@@ -1075,6 +1075,7 @@ uint32_t packed(uint16_t address)
                 prefix = bytes.fromhex("75 f0 eb a4 24 fe f9 74 41 35 f0")
                 tagged = prefix + bytes.fromhex("fa 7b 01 22")
                 bodies = {"at_index": tagged, "as_pointer": tagged, "at_byte": prefix + b"\x22",
+                          "at_dptr": bytes.fromhex("75 f0 eb a4 24 fe f5 82 74 41 35 f0 f5 83 22"),
                           "as_word": bytes.fromhex("75 f0 ff a4 24 01 f9 74 ff 35 f0 22"),
                           "wrap": bytes.fromhex("75 f0 ff a4 24 01 f8 74 ff 35 f0 fc 7d 01 22")}
                 for caller, target in (("convert", "at_byte"), ("promote", "as_word")):
@@ -1095,7 +1096,7 @@ uint32_t packed(uint16_t address)
                 # Include an address of zero with its XDATA tag, unsigned
                 # products above 32767, and valid subscripts only for at_index.
                 i = (0, 1, 140, 255)[bank]
-                for name in ("at_index", "as_pointer", "at_byte", "as_word", "wrap", "convert",
+                for name in ("at_index", "as_pointer", "at_byte", "at_dptr", "as_word", "wrap", "convert",
                              "promote", "in_code", "sample", "wide", "negative"):
                     # General support-library multiplication uses bank zero.
                     if name in ("wide", "negative") and bank:
@@ -1106,12 +1107,16 @@ uint32_t packed(uint16_t address)
                     out, regs = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial,
                                         ["dump /h sfr 224 224 1", "dump /h iram 69 69 1"])
                     expect(dump(out, 69, 1)[0], n if name == "sample" else 0x55, name + " volatile byte")
-                    if name in ("at_byte", "at_index", "as_pointer", "convert"):
+                    if name in ("at_byte", "at_dptr", "at_index", "as_pointer", "convert"):
                         word = (0x41fe + 235*n) & 0xffff
                     else:
                         stride = {"wide": 257, "negative": 13, "sample": 19}.get(name, 255)
                         word = (0xff01 + stride*(-1 if name == "negative" else n)) & 0xffff
-                    if name in ("at_byte", "as_word", "sample", "wide", "negative"):
+                    if name == "at_dptr":
+                        loc = ()
+                        expect(dump(out, 128, 4)[2:], word.to_bytes(2, "little"), "indexed DPTR")
+                        expect(regs[6:], initial[bank*8+6:bank*8+8], "lookup preserves live samples")
+                    elif name in ("at_byte", "as_word", "sample", "wide", "negative"):
                         loc = (1,)
                         expect(dump(out, 224, 1)[0] << 8 | regs[1], word, name + " A:R1")
                     else:
@@ -1120,7 +1125,8 @@ uint32_t packed(uint16_t address)
                                (b"\xff" if name == "in_code" else b"\x01") + word.to_bytes(2, "big"),
                                name + " generic pointer")
                     if not extra and name in bodies:
-                        expect(dump(out, 128, 4)[2:], b"\x81\x45", name + " DPTR")
+                        if name != "at_dptr":
+                            expect(dump(out, 128, 4)[2:], b"\x81\x45", name + " DPTR")
                         for j in set(range(8)) - set(loc):
                             expect(regs[j], initial[bank*8+j], name + f" R{j} survives")
 
@@ -1321,6 +1327,51 @@ unsigned char send(void) __keil { return reserve(0, 7); }
     msg = run(cwd, cc, *flags, "--stack-auto", "-o", "app.ihx", "queue.rel", "client.rel", reject=True)
     if "Conflicting C51 interface for _reserve" not in msg:
         raise AssertionError(msg)
+
+
+def check_preserved(cwd, cc, sim):
+    """Distinguish a preserved input from a live caller value in the same register."""
+    # Snapshot R3:R2:R1 and R4:R5, return the low byte in DPL and clobber all active Rn.
+    worker = bytes.fromhex("8b 40 8a 41 89 42 8c 43 8d 44 8d 82") + bytes(
+        b for i in range(8) for b in (0x78+i, 0xb0+i)) + b"\x22"
+    clobber = worker[:-1] + bytes.fromhex("af 82 22")  # return the same byte in R7
+    flags = ["-mmcs51", "--model-large", "--stack-auto", "--fomit-frame-pointer",
+             "--std-sdcc11", "--data-loc", "0x30", "--opt-code-size", "--Werror"]
+    for mode in ("--keil-data", "--keil-generic-pointers"):
+        for extra in ([], ["--no-peep"]):
+            addr = compile_objects(cwd, cc, [*flags, mode, *extra], ("preserved",))
+            data = image(cwd)
+            if not extra:
+                saved = bytes.fromhex("cc c0 e0 cc 12 23 00 af 82 cc d0 e0 cc 22")
+                saved_r7 = bytes.fromhex("cc c0 e0 cc 12 23 20 cc d0 e0 cc 22")
+                jump = b"\x02" + addr["send_byte"].to_bytes(2, "big")
+                for name, code in (("send_byte", saved), ("send_word", saved),
+                                   ("keep_high", saved_r7), ("rebuild_word", saved_r7),
+                                   ("forward_byte", jump), ("forward_word", jump)):
+                    expect(bytes(data[addr[name]+i] for i in range(len(code))), code, name + " wrapper")
+                save_r7 = bytes.fromhex("cf c0 e0 cf")
+                restore_r7 = bytes.fromhex("cf d0 e0 cf")
+                for name, end, need_save in (("live", "overlap", False), ("overlap", "stop", True)):
+                    code = bytes(data[i] for i in range(addr[name], addr[end]))
+                    expect((save_r7 in code, restore_r7 in code), (need_save, need_save), name + " R7")
+            for bank in range(4):
+                for name in ("send_byte", "forward_byte", "send_word", "forward_word",
+                             "keep_high", "rebuild_word", "next_word", "masked"):
+                    initial, setup = registers(bank, addr["stop"], {1: 0x32, 2: 0x46, 3: 1, 4: 0x9a, 5: 0xff})
+                    setup.append("set mem rom 0x2300 " + " ".join(map(str, worker)))
+                    setup.append("set mem rom 0x2320 " + " ".join(map(str, clobber)))
+                    out, regs = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial,
+                                        ["dump /h iram 0x40 0x44 5"])
+                    length = 0x9b00 if name == "next_word" else 0x9aff
+                    expect(dump(out, 0x40, 5), bytes.fromhex("01 46 32") + length.to_bytes(2, "big"),
+                           name + " worker inputs")
+                    expect((regs[4], regs[7]), (0x90 if name == "masked" else 0x9a, length & 255),
+                           name + " active R4:R7")
+                for name in ("live", "overlap"):
+                    initial, setup = registers(bank, addr["stop"], {7: 0x5f})
+                    setup += ["set mem rom 0x2340 0xf5 0x82 0x22", "set mem rom 0x2350 0x8f 0x82 0x22"]
+                    _, regs = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial)
+                    expect(regs[7], 0x60 ^ 0x5f, name + " original sample")
 
 
 def check_groups(cwd, cc, sim):
