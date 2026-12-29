@@ -212,6 +212,21 @@ FBYNAME (labelInRange)
   return TRUE;
 }
 
+/* After removing dead moves, a forward branch can fit even when the
+   earlier test failed. The replacement ends immediately before the
+   matched label, so its displacement excludes the old long jump. */
+FBYNAME (c51ForwardInRange)
+{
+  char *lbl = getPatternVar (vars, &cmdLine);
+  int dist;
+
+  if (!currFunc || !FUNC_KEIL_ACTIVE_BANK (currFunc->type) || !lbl ||
+      !endPl->isLabel || (currPl->ic && currPl->ic->op == JUMPTABLE))
+    return FALSE;
+  dist = pcDistance (endPl, lbl, FALSE);
+  return dist > 0 && dist <= 127;
+}
+
 /*-----------------------------------------------------------------*/
 /* labelJTInRange - will check to see if label %5 and up are       */
 /* within range.                                                   */
@@ -2340,6 +2355,9 @@ ftab[] =                                            // sorted on the number of t
   },
   {
     "labelInRange", labelInRange                    // 51
+  },
+  {
+    "c51ForwardInRange", c51ForwardInRange
   },
   {
     "notSame", notSame                              // 28

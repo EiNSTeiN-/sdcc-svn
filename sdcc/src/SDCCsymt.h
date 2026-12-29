@@ -466,6 +466,8 @@ extern sym_link *validateLink (sym_link * l,
 #define FUNC_INTNO(x) (x->funcAttrs.intno)
 #define FUNC_SDCCCALL(x) (x->funcAttrs.sdcccall)
 #define FUNC_ISKEIL(x) (x->funcAttrs.keil)
+#define FUNC_KEIL_ACTIVE_BANK(x) (FUNC_ISKEIL (x) || \
+  (options.keil_active_bank && !FUNC_REGBANK (x) && !IFFUNC_ISISR (x) && !IFFUNC_ISNAKED (x)))
 #define FUNC_KEIL_LAYOUT(x) (x->funcAttrs.keil_layout)
 #define FUNC_KEIL_RESULT(x) (FUNC_KEIL_LAYOUT (x)[0])
 #define FUNC_KEIL_SPACE(x) (x->funcAttrs.keil_space)

@@ -5082,6 +5082,44 @@ replace {
 	ret
 } if optimizeReturn(), notSame(%1 '_longjmp')
 
+// Recheck forward skips after dead moves and redundant saves are gone.
+// Only invert branches that leave the condition and the bit unchanged.
+replace {
+	j%1	%2
+	ljmp	%3
+%2:
+} by {
+	jn%1	%3
+%2:
+} if same(%1 'c' 'z'), c51ForwardInRange(%3), labelRefCountChange(%2 -1)
+
+replace {
+	jn%1	%2
+	ljmp	%3
+%2:
+} by {
+	j%1	%3
+%2:
+} if same(%1 'c' 'z'), c51ForwardInRange(%3), labelRefCountChange(%2 -1)
+
+replace {
+	jb	%1,%2
+	ljmp	%3
+%2:
+} by {
+	jnb	%1,%3
+%2:
+} if c51ForwardInRange(%3), labelRefCountChange(%2 -1)
+
+replace {
+	jnb	%1,%2
+	ljmp	%3
+%2:
+} by {
+	jb	%1,%3
+%2:
+} if c51ForwardInRange(%3), labelRefCountChange(%2 -1)
+
 // for programs less than 2k
 replace {
 	lcall	%1

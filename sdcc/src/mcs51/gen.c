@@ -7334,9 +7334,7 @@ genIfxJump (iCode * ic, const char *jval, operand * left, operand * right, opera
 static bool
 c51UsesActiveBank (void)
 {
-  return currFunc && (FUNC_ISKEIL (currFunc->type) ||
-    (options.keil_active_bank && !FUNC_REGBANK (currFunc->type) &&
-     !IFFUNC_ISISR (currFunc->type) && !IFFUNC_ISNAKED (currFunc->type)));
+  return currFunc && FUNC_KEIL_ACTIVE_BANK (currFunc->type);
 }
 
 /*-----------------------------------------------------------------*/
@@ -14448,6 +14446,70 @@ c51Register (const char *s)
   return s[0] == 'r' && s[1] >= '0' && s[1] <= '7' && !s[2];
 }
 
+static const char *
+c51BankOperand (const char *s)
+{
+  return *s == 'a' && c51Register (s + 1) ? s + 1 : s;
+}
+
+/* Select the same sequence when measuring a branch span (buf == NULL)
+   and when emitting the final instructions. A simple operand substitution
+   needs no extra space. */
+static int
+c51BankSequence (const char *inst, const char *l, const char *r, struct dbuf_s *buf)
+{
+  if (EQ (inst, "push") || EQ (inst, "pop"))
+    {
+      if (buf)
+        dbuf_printf (buf, "xch\ta,%s\n\t%s\tacc\n\txch\ta,%s", l, inst, l);
+      return 4;
+    }
+  if (EQ (inst, "mov"))
+    {
+      if ((*r == '@' && EQ (l, r + 1)) || (*l == '@' && EQ (l + 1, r)))
+        {
+          if (buf)
+            dbuf_printf (buf, "push\tacc\n\tmov\ta,%s\n\tmov\t%s,a\n\tpop\tacc", r, l);
+          return 6;
+        }
+      if (c51Register (l) && (c51Register (r) || *r == '@'))
+        {
+          if (EQ (l, r))
+            {
+              if (buf)
+                dbuf_append_str (buf, "nop");
+              return 1;
+            }
+          if (buf)
+            dbuf_printf (buf, "xch\ta,%s\n\tmov\ta,%s\n\txch\ta,%s", l, r, l);
+          return 3;
+        }
+      if (*l == '@' && c51Register (r))
+        {
+          if (buf)
+            dbuf_printf (buf, "xch\ta,%s\n\tmov\t%s,a\n\txch\ta,%s", r, l, r);
+          return 3;
+        }
+    }
+  if (c51Register (l) && (EQ (inst, "anl") || EQ (inst, "orl") || EQ (inst, "xrl")))
+    {
+      if (buf)
+        dbuf_printf (buf, "xch\ta,%s\n\t%s\ta,%s\n\txch\ta,%s", l, inst, EQ (r, "a") ? l : r, l);
+      return EQ (r, "a") || c51Register (r) || *r == '@' ? 3 : 4;
+    }
+  return 0;
+}
+
+int
+c51BankExpansionSize (const char *inst, const char *lhs, const char *rhs)
+{
+  const char *l = c51BankOperand (lhs);
+  const char *r = c51BankOperand (rhs);
+  if ((l == lhs && r == rhs) || !c51UsesActiveBank ())
+    return 0;
+  return c51BankSequence (inst, l, r, NULL);
+}
+
 /* Both the instruction selector and the peephole rules use arN for a
    direct address in the function's statically selected bank. C51 entries
    and their SDCC helpers follow the caller's PSW. Lower the remaining
@@ -14469,8 +14531,8 @@ c51ActiveBank (lineNode *line)
       operands = sscanf (line->line, "%7s %255[^, \t],%255[^\n]", inst, lhs, rhs) - 1;
       if (operands < 1 || lhs[0] == '=')
         continue;
-      l = *lhs == 'a' && c51Register (lhs + 1) ? lhs + 1 : lhs;
-      r = *rhs == 'a' && c51Register (rhs + 1) ? rhs + 1 : rhs;
+      l = c51BankOperand (lhs);
+      r = c51BankOperand (rhs);
       if (l == lhs && r == rhs)
         {
           if (EQ (inst, "cjne") && !strncmp (rhs, "ar", 2) && rhs[3] == ',')
@@ -14478,27 +14540,7 @@ c51ActiveBank (lineNode *line)
           continue;
         }
       dbuf_init (&buf, 64);
-      if (EQ (inst, "push") || EQ (inst, "pop"))
-        dbuf_printf (&buf, "xch\ta,%s\n\t%s\tacc\n\txch\ta,%s", l, inst, l);
-      else if (EQ (inst, "mov") && c51Register (l) && (c51Register (r) || *r == '@'))
-        {
-          if (EQ (l, r))
-            dbuf_append_str (&buf, "nop");
-          else if (*r == '@' && EQ (l, r + 1))
-            dbuf_printf (&buf, "push\tacc\n\tmov\ta,%s\n\tmov\t%s,a\n\tpop\tacc", r, l);
-          else
-            dbuf_printf (&buf, "xch\ta,%s\n\tmov\ta,%s\n\txch\ta,%s", l, r, l);
-        }
-      else if (EQ (inst, "mov") && *l == '@' && c51Register (r))
-        {
-          if (EQ (l + 1, r))
-            dbuf_printf (&buf, "push\tacc\n\tmov\ta,%s\n\tmov\t%s,a\n\tpop\tacc", r, l);
-          else
-            dbuf_printf (&buf, "xch\ta,%s\n\tmov\t%s,a\n\txch\ta,%s", r, l, r);
-        }
-      else if (c51Register (l) && (EQ (inst, "anl") || EQ (inst, "orl") || EQ (inst, "xrl")))
-        dbuf_printf (&buf, "xch\ta,%s\n\t%s\ta,%s\n\txch\ta,%s", l, inst, EQ (r, "a") ? l : r, l);
-      else
+      if (!c51BankSequence (inst, l, r, &buf))
         dbuf_printf (&buf, "%s\t%s%s%s", inst, l, operands == 2 ? "," : "", r);
       Safe_free (line->line);
       line->line = Safe_strdup (dbuf_c_str (&buf));

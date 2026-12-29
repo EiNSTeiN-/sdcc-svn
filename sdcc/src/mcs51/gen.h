@@ -95,6 +95,7 @@ typedef struct asmop
 asmop;
 
 extern const char *const c51RegName[C51_NREGS];
+int c51BankExpansionSize (const char *, const char *, const char *);
 int c51InputReg (int group, int offset);
 void c51SaveInputs (void);
 void c51IndirectCall (sym_link *);

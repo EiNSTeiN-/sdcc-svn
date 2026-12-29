@@ -599,6 +599,28 @@ Both C51 library variants build the 16-bit integer helpers in `libint.lib` with 
 
 The option covers generated register accesses in the selected unit. A callee compiled separately needs the same treatment if it assumes a fixed register bank. Explicit bank selection, interrupt handlers, naked bodies, inline assembly, bank-switching services and fixed DATA references retain their own contracts. Reserve the occupied register banks when placing ordinary DATA. This does not protect the active bank from clobbers permitted by the calling convention or make static parameter blocks reentrant.
 
+#### Branches across active register saves
+
+Ordinary loops and conditionals can span calls that preserve live registers. Use the same C in all four register banks.
+
+```c
+extern void visit(uint8_t n);
+
+void drain(uint8_t n)
+{
+    while (n) {
+        visit(n);
+        --n;
+    }
+}
+```
+
+With `--keil-active-bank`, saving R7 across the call can take four bytes (`XCH A,R7`, `PUSH ACC`, `XCH A,R7`). Restoring it takes four more. The optimizer counts these sequences before choosing a relative branch. The same calculation applies to `__keil` entries. It covers forward skips, loop back edges and short jump tables.
+
+An 8051 relative jump measures from the end of the instruction. Its signed displacement must fit between −128 and +127 bytes. After removing unused moves and saves, the compiler checks forward skips again. For an `if (n)` with the test value in ACC, a 127-byte body can use `JZ done` (`60 7F`). A 128-byte body uses `JNZ body` followed by `LJMP done` (`70 03 02` and the target address). Both sequences skip the body on zero. No C padding or manual jump is needed.
+
+The [branch tests](sdcc/support/keil/branch.c) exercise both sides of that boundary for zero, carry and bit tests. They check return values, call counts, stack balance and inactive register banks using all three data layouts. The size calculation applies to compiler-generated instructions. Handwritten inline assembly remains responsible for its own branch spans.
+
 ### Returning an indexed XDATA address
 
 Use `AR1` for a word or memory-specific pointer with its high byte in ACC and low byte in active R1. The same group works for an input. A generic result in `R321` includes the selector. Declare the result type and register layout on the prototype and definition, including any callback type.

@@ -811,11 +811,16 @@ asmLineNodeFromLineNode (lineNode *ln)
   *op = '\0';
 
   aln->size = instructionSize(inst, op1, op2);
-  /* Allow for active-bank expansion after peephole optimization when
-     deciding whether a relative branch can reach its destination. */
-  if (currFunc && FUNC_ISKEIL (currFunc->type) &&
+  /* Both C51 entries and ordinary active-bank helpers expand direct
+     register operands after peephole optimization. Reserve space for
+     the expansion before shortening a branch across these operands. */
+  if (!ln->isInline &&
       (!strncmp (op1, "ar", 2) || !strncmp (op2, "ar", 2)))
-    aln->size = 7;
+    {
+      int expanded = c51BankExpansionSize (inst, op1, op2);
+      if (expanded > aln->size)
+        aln->size = expanded;
+    }
 
   aln->regsRead = newBitVect (END_IDX);
   aln->regsWritten = newBitVect (END_IDX);

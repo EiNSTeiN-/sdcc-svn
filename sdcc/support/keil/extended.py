@@ -1031,6 +1031,57 @@ const unsigned long __code bad[] = { (unsigned long)ptr };
         raise AssertionError(msg)
 
 
+def check_active_branches(cwd, cc, sim):
+    """Measure branches across register saves and execute both sides of the range limit."""
+    flags = ["-mmcs51", "--model-large", "--stack-auto", "--std-sdcc11", "--opt-code-size",
+             "--Werror", "--data-loc", "0x30", "--keil-active-bank"]
+    cases = [(name, n, 0, n * width) for name, width in (("near_loop", 9), ("far_loop", 10))
+             for n in (0, 1, 3)]
+    cases += [(name, n, 0, 10 * n) for name in ("far_countdown", "named_countdown") for n in (1, 3)]
+    cases += [("far_carry", n, n, count) for n, count in ((1, 10), (10, 10), (11, 20), (21, 30))]
+    cases += [("far_switch", n, 0xb0 + n if n < 5 else n, 10 if n == 0 else 0)
+              for n in (0, 1, 2, 3, 4, 5, 255)]
+    # Name, skip opcode, argument that executes the body, argument that skips it.
+    limits = [("nonzero", 0x60, 1, 0), ("zero", 0x70, 0, 1),
+              ("below", 0x50, 29, 30), ("above", 0x40, 30, 29),
+              ("bit_set", 0x30, 2, 1), ("bit_clear", 0x20, 1, 2)]
+    for stem, _, take, skip in limits:
+        for span in (127, 128):
+            name = f"{stem}_{span}"
+            cases += [(name, take, take + span - 127, 9), (name, skip, skip, 0)]
+    for mode in ([], ["--keil-generic-pointers"], ["--keil-data"]):
+        for extra in ([], ["--no-peep"]):
+            args = [*flags, *mode, *extra]
+            run(cwd, cc, *args, "-c", HERE / "branch.c")
+            run(cwd, cc, *args, "-o", "app.ihx", "branch.rel")
+            addr = symbols(cwd)
+            if not extra:
+                asm = (cwd / "branch.asm").read_text()
+                near = asm.split("_near_loop:", 1)[1].split("_far_loop:", 1)[0]
+                # A blanket maximum for every arN would lose these two short transfers.
+                expect(re.findall(r"^\s*(jz|sjmp|ljmp)\s+", near, re.M), ["jz", "sjmp"],
+                       "near loop uses short jumps")
+                code = image(cwd)
+                for stem, opcode, _, _ in limits:
+                    bit = [0xe1] if opcode in (0x20, 0x30) else []
+                    for span, transfer in ((127, [opcode, *bit, 0x7f]),
+                                           (128, [opcode ^ 0x10, *bit, 3, 2])):
+                        name = f"{stem}_{span}"
+                        prefix = bytes(code[addr[name] + i] for i in range(12))
+                        if bytes(transfer) not in prefix:
+                            raise AssertionError(f"{name} branch encoding: {prefix.hex()}")
+            for bank in range(4):
+                for name, n, result, visits in cases:
+                    named = name == "named_countdown"
+                    initial, setup = registers(bank, addr["stop"], {7: n} if named else {})
+                    setup += [f"set mem sfr 0x82 {0xaf if named else n}", "set mem xram 0x4580 0"]
+                    out, regs = execute(cwd, sim, setup, addr[name], addr["stop"], bank, initial,
+                                        ["dump /h xram 0x4580 0x4580 1"])
+                    value = regs[7] if named else dump(out, 128, 4)[2]
+                    expect((value, dump(out, 0x4580, 1)[0]), (result, visits),
+                           f"{name}({n}) in bank {bank} with {mode} {extra}")
+
+
 def check_reduction(cwd, cc, sim):
     """Check a single imported sample, live inputs and both sizes of arithmetic."""
     flags = ["-mmcs51", "--model-large", "--stack-auto", "--fomit-frame-pointer",
