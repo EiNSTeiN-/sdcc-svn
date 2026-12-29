@@ -1622,6 +1622,10 @@ This correction applies to DATA, IDATA and PDATA stores in ordinary MCS-51 build
 
 Add `--keil-stable-stack` when compiling MCS-51 units whose internal stack layout must be repeatable across installation paths. It works with `--stack-auto` or an individual `__reentrant` function and is independent of pointer encoding. The default allocator visits symbols in host pointer order. A different compiler installation path can change that order, the length of the instructions addressing the frame and the locations of following functions.
 
+Even an edit inside an inactive `#ifdef` in a shared header can change the preprocessor's line markers and the default stack order. In one measured build, `sp` moved from `_bp + 1` to `_bp + 3`, `pc` moved from `_bp + 2` to `_bp + 1` and the generated code grew by seven bytes. Compiling both revisions with `--keil-stable-stack` produced byte-identical objects.
+
+To investigate a change in layout, run `sdcc -E` with the original build flags on both revisions. If the active C lines match, compare the `Allocated to stack` comments in the assembly and the assembled objects, including objects of equal size. Rebuild both revisions with `--keil-stable-stack` as a control.
+
 With this option each lexical block numbers its surviving locals and spills in the order the compiler adds them to its stack segment. Allocation still removes register-only values. The parent block precedes nested blocks, and siblings still share space. Ordinary C declarations suffice.
 
 ```c
