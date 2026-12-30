@@ -292,6 +292,45 @@ For a non-reentrant function that takes the packed integer as its second argumen
 
 The [tests](sdcc/support/keil/extended.py) link the same caller with the table at 31fch and ffe0h. They check the program image for unwanted resource bytes, inspect CODE initializers and simulate XDATA startup, return values and both argument positions.
 
+#### A packed address between two other arguments
+
+For an interface that takes an unsigned 32-bit address, write the call with the object reference in its natural argument position. The [stack example](sdcc/support/keil/code_addresses.c) uses the same code with two placements of `icons`. Here is its C51 form.
+
+```c
+extern __xdata uint8_t slots[3];
+extern const __code uint8_t icons[32];
+
+uint8_t select_icon(uint8_t page, uint32_t offset)
+{
+    assign_icon((uint16_t)&slots[2], (uint32_t)&icons[31]);
+    offset = next_offset(offset);
+    return draw_icon(page, (uint32_t)&icons[16], offset);
+}
+```
+
+Add `--keil-xdata-addresses` to the large-model stack command above. With `slots` at 53ffh and `icons` at 31fch, `assign_icon` receives DPTR = 5401h and the stack bytes `00 ff 32 1b`. The last call pushes the adjusted offset first. Here are its two pushes of 32-bit arguments and the register argument load.
+
+```asm
+push  ar6
+push  ar5
+push  ar4
+push  ar3
+clr   a
+push  acc
+dec   a
+push  acc
+mov   a,#((_icons + 0x0010) >> 8)
+push  acc
+mov   a,#(_icons + 0x0010)
+push  acc
+mov   dpl,r7
+lcall _draw_icon
+```
+
+The middle argument occupies `00 ff 32 0c` on the stack. Its address stays symbolic until the push, so the adjusted offset can stay in registers. This version of `select_icon` uses 118 bytes. With only the CODE address option and the same C51 layout, the first call can keep the XDATA word in a register pair or DPTR. The large-model example then uses 120 bytes.
+
+This optimization applies to direct SDCC calls on the internal stack. It accepts a byte in the first argument, a single-use packed constant address and a computed unsigned long whose last use is its push. The two pushes must be adjacent. The relevant address option selects CODE or XDATA. Other argument shapes still use ordinary allocation. The [receiving code](sdcc/support/keil/code_owner.c) records the slot, both addresses, the adjusted offset, the page and the return value independently.
+
 ### Symbolic XDATA word addresses
 
 For a function that accepts an XDATA pointer, keep the type and pass the address directly. This already works with ordinary SDCC.

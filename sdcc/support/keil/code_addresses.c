@@ -43,3 +43,14 @@ void send_icons(uint8_t page)
     queue_icon(2, ICON_ADDRESS(&icons[1]));
     queue_icon(3, 0x12340000UL + (uint16_t)&icons[2]);
 }
+
+#ifdef __SDCC_STACK_AUTO
+extern __xdata uint8_t slots[3];
+
+uint8_t select_icon(uint8_t page, uint32_t offset)
+{
+    assign_icon((uint16_t)&slots[2], ICON_ADDRESS(&icons[31]));
+    offset = next_offset(offset);
+    return draw_icon(page, ICON_ADDRESS(&icons[16]), offset);
+}
+#endif

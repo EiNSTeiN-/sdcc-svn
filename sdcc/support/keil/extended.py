@@ -1944,6 +1944,11 @@ const uint32_t __code routine = 0xff0000UL | (uint16_t)&callback;
         expect(len(re.findall(r"mov\s+a,#.*_icons.*0x001f", body)), 2,
                "store both address bytes directly in the second parameter slot")
         expect("__decdptr" in body, False, "fill the non-volatile parameter slot in address order")
+    if "--stack-auto" in flags:
+        body = (cwd / "code_addresses.asm").read_text().split("_select_icon:")[1].split(".area")[0]
+        for offset in ("0x001f", "0x0010"):
+            expect(len(re.findall(r"mov\s+a,#.*_icons.*" + offset, body)), 2,
+                   "push both address bytes directly alongside a word or a computed long")
     order = "big" if "--keil-data" in flags else "little"
 
     def words(*values):
@@ -1966,11 +1971,17 @@ const uint32_t __code routine = 0xff0000UL | (uint16_t)&callback;
             expect(bytes(code[addr["first_icon"] + i] for i in range(len(load))), load,
                    "load the CODE address and selector directly into DPTR and B")
         start = addr["initial_icons"]
-        out = simulate(cwd, sim, [f"break {addr['stop']}", "step 50000",
-                                  f"dump /h xram {start} {start + 7} 8",
-                                  "dump /h xram 0x5b00 0x5b0f 16", "dump /h xram 0x5b10 0x5b1c 13"])
+        commands = [f"break {addr['stop']}", "step 50000", f"dump /h xram {start} {start + 7} 8",
+                    "dump /h xram 0x5b00 0x5b0f 16", "dump /h xram 0x5b10 0x5b1c 13"]
+        if "--stack-auto" in flags:
+            commands.append("dump /h xram 0x5b20 0x5b2f 16")
+        out = simulate(cwd, sim, commands)
         expect(dump(out, start, 8), words(tagged + 16, base), "CODE addresses in startup data")
         expect(dump(out, 0x5b00, 16), words(tagged, base + 16, tagged + 17, tagged + 16),
                "return values, variable index and register argument")
         expect(dump(out, 0x5b10, 13), words(tagged + 31, tagged + 1, 0x12340000 + base + 2) + b"\x65",
                "second arguments with explicit or implicit selectors and a custom high word")
+        if "--stack-auto" in flags:
+            expected = (0x5401).to_bytes(2, order) + words(tagged + 31, tagged + 16, 0x1336597c)
+            expect(dump(out, 0x5b20, 16), expected + b"\x47\x48",
+                   "XDATA slot, CODE arguments, adjusted offset, page and return byte")

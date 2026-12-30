@@ -10,4 +10,11 @@ void send_icons(uint8_t page);
 void show_icon(uint32_t source);
 void queue_icon(uint8_t page, uint32_t source);
 
+#ifdef __SDCC_STACK_AUTO
+void assign_icon(uint16_t slot, uint32_t source);
+uint32_t next_offset(uint32_t offset);
+uint8_t draw_icon(uint8_t page, uint32_t source, uint32_t offset);
+uint8_t select_icon(uint8_t page, uint32_t offset);
+#endif
+
 #endif

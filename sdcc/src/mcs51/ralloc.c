@@ -3146,9 +3146,25 @@ c51SingleUnsigned (operand *op, unsigned size)
     bitVectnBitsOn (OP_DEFS (op)) == 1 && bitVectnBitsOn (OP_USES (op)) == 1;
 }
 
+/* A bank register survives an immediate stack push. A and the return
+   registers are also used for scratch values, so exclude those cases. */
+static bool
+c51BankRegisters (operand *op, int width)
+{
+  symbol *sym = OP_SYMBOL (op);
+  int i;
+
+  if (sym->addrtaken || sym->isspilt || sym->remat || sym->accuse || sym->ruonly || sym->nRegs != width)
+    return false;
+  for (i = 0; i < width; i++)
+    if (!sym->regs[i] || sym->regs[i]->rIdx < R7_IDX || sym->regs[i]->rIdx > R0_IDX)
+      return false;
+  return true;
+}
+
 /* A symbolic first argument can be formed between a packed address
-   and its stack push. Only look past address computations the allocator
-   already rematerializes at the SEND. They emit no loads or stores. */
+   and its stack push. The address itself must be rematerializable.
+   A final cast to a word can also use its own pair of registers. */
 static bool
 c51ArgumentAddress (iCode *ic, operand *previous)
 {
@@ -3171,6 +3187,13 @@ c51ArgumentAddress (iCode *ic, operand *previous)
     return false;
 
   result = IC_RESULT (ic);
+  /* A word cast can already occupy a register pair, or DPTR in the
+     small model. The single immediate push before SEND only uses A. */
+  if (previous && IS_CAST_ICODE (ic) && c51SingleUnsigned (result, 2) &&
+      ic->next && ic->next->op == IPUSH && ic->next->next && ic->next->next->op == SEND &&
+      (IS_OP_RUONLY (result) || c51BankRegisters (result, 2)))
+    return true;
+
   if (!IS_ITEMP (result) || !OP_SYMBOL (result)->remat || OP_SYMBOL (result)->rematiCode != ic ||
       bitVectnBitsOn (OP_USES (result)) != 1)
     return false;
@@ -3273,16 +3296,46 @@ static bool
 c51RegisterBytePush (iCode *push, operand *address)
 {
   operand *byte = IC_LEFT (push);
-  symbol *sym;
 
   if (!push->next || push->next->op != SEND || !isOperandEqual (IC_LEFT (push->next), address) ||
       !IS_ITEMP (byte) || OP_LIVETO (byte) != push->seq || bitVectnBitsOn (OP_DEFS (byte)) != 1 ||
       !IS_CHAR (operandType (byte)) || !IS_UNSIGNED (operandType (byte)))
     return false;
 
-  sym = OP_SYMBOL (byte);
-  return !sym->addrtaken && !sym->isspilt && !sym->remat && !sym->accuse && !sym->ruonly &&
-    sym->nRegs == 1 && sym->regs[0] && sym->regs[0]->rIdx >= R7_IDX && sym->regs[0]->rIdx <= R0_IDX;
+  return c51BankRegisters (byte, 1);
+}
+
+/* The address in the middle of f(byte, address, value) can otherwise
+   need four registers at the same time as the last argument. Recognize
+   the two adjacent stack pushes before allocating either quartet. The
+   last argument is already computed. It stays in place and only the
+   symbolic constant is materialized at its own push. */
+static bool
+c51PackedMiddleArgument (iCode *first, operand *address)
+{
+  iCode *second, *send, *call;
+  operand *value, *byte;
+
+  if (!first || first->op != IPUSH || !first->parmPush || first->generated)
+    return false;
+  second = first->next;
+  if (!second || second->op != IPUSH || !second->parmPush || second->generated ||
+      !isOperandEqual (IC_LEFT (second), address))
+    return false;
+  send = second->next;
+  if (!send || send->op != SEND || send->generated || send->argreg != 1)
+    return false;
+  call = send->next;
+  if (!call || call->op != CALL || call->generated || FUNC_ISKEIL (operandType (IC_LEFT (call))))
+    return false;
+
+  value = IC_LEFT (first);
+  byte = IC_LEFT (send);
+  return IS_ITEMP (value) && !IS_OP_VOLATILE (value) && !OP_SYMBOL (value)->addrtaken &&
+    IS_INT (operandType (value)) && IS_UNSIGNED (operandType (value)) && operandSize (value) == 4 &&
+    bitVectnBitsOn (OP_DEFS (value)) == 1 && OP_LIVETO (value) == first->seq &&
+    IS_ITEMP (byte) && !IS_OP_VOLATILE (byte) && !OP_SYMBOL (byte)->addrtaken &&
+    IS_CHAR (operandType (byte)) && IS_UNSIGNED (operandType (byte));
 }
 
 /* Check the use last. For an argument across a call this may also
@@ -3296,6 +3349,9 @@ c51PackedUse (iCode *def, bool argument)
   iCode *use = def->next;
   operand *value = IC_RESULT (def), *first = NULL;
   bool pushed = false;
+
+  if (!argument && !options.useXstack && c51PackedMiddleArgument (use, value))
+    return true;
 
   if (argument && !options.useXstack)
     {
