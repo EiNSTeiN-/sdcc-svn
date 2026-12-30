@@ -175,3 +175,23 @@ void store_sources(uint32_t __idata *p)
     p[0] = (uint32_t)&queue[1].packet;
     p[1] = (uint32_t)(uint16_t)&queue[1].packet.low;
 }
+
+uint32_t packet_offset(uint16_t offset)
+{
+    uint32_t sum = (uint32_t)offset + (uint16_t)&queue[1].packet.low;
+    return sum;
+}
+
+uint32_t queue_offset(uint16_t offset)
+{
+    const uint16_t base = (uint16_t)&queue[0];
+    return (uint32_t)base + offset;
+}
+
+uint8_t advance_packet(uint8_t tag, uint16_t offset, volatile CursorResult *out)
+{
+    uint32_t sum = (uint32_t)offset + (uint16_t)&queue[1].packet.low;
+    out->pointer = ((uint32_t)tag << 16) | (uint16_t)sum;
+    out->carry = (uint8_t)(sum >> 16);
+    return (uint8_t)(sum >> 8);
+}

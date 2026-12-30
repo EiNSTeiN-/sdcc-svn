@@ -21,6 +21,9 @@ static volatile __xdata __at(0x5184) uint32_t arguments[3];
 static volatile __xdata __at(0x5190) uint16_t published_slot;
 static volatile __xdata __at(0x5192) uint32_t published_source;
 static volatile __xdata __at(0x5196) uint32_t first_source;
+static volatile __xdata __at(0x51a0) uint32_t offsets[4];
+static volatile __xdata __at(0x51b0) CursorResult advanced;
+static volatile __xdata __at(0x51b5) uint8_t wrapped_high;
 static __idata __at(0xb0) uint32_t stored[2];
 static __idata __at(0xa0) Transfer transfer;
 static __idata __at(0xa8) uint32_t words[2];
@@ -133,5 +136,10 @@ void main(void)
     first_source = published_source;
     send_flagged();
     store_sources(stored);
+    offsets[0] = packet_offset(0);
+    offsets[1] = packet_offset(1);
+    offsets[2] = queue_offset(0x0104);
+    offsets[3] = queue_offset(0xffff);
+    wrapped_high = advance_packet(0x82, 0x1234, &advanced);
     stop();
 }

@@ -716,6 +716,61 @@ With `destination = 0x81fe`, the [simulator checks](sdcc/support/keil/extended.p
 
 Both examples accept `+` or `|` when the compiler can prove the two unsigned words occupy disjoint bits. The fast paths require single-use temporaries and a known XDATA symbol, optionally with a constant field offset. The IDATA store requires a constant upper word and an immediate four-byte store. The runtime case requires an unsigned 32-bit shift left by 16. A low part that can carry, a signed extension, a loaded pointer or a volatile intermediate uses the ordinary operations.
 
+#### Adding a runtime offset to an XDATA address
+
+Use ordinary pointer arithmetic when the result is a pointer. A caller that also needs the carry out of the address can widen the addition. With `--keil-xdata-addresses`, the [following function](sdcc/support/keil/addresses.c) keeps the member address as a linker operand.
+
+```c
+uint32_t packet_offset(uint16_t offset)
+{
+    uint32_t sum = (uint32_t)offset + (uint16_t)&queue[1].packet.low;
+    return sum;
+}
+```
+
+Casting the pointer to `uint16_t` selects just its address. Casting the offset to `uint32_t` **before** addition preserves carry past `0xffff`. A direct cast from the pointer to `uint32_t` would also include the memory selector in the Keil pointer modes.
+
+In the large stack-auto build, R6 and R7 hold the incoming offset and R5 and R4 start at zero. The addition and return compile to the following instructions.
+
+```asm
+mov  a,#(_queue + 0x0007)
+add  a,r6
+mov  r6,a
+mov  a,#((_queue + 0x0007) >> 8)
+addc a,r7
+mov  r7,a
+clr  a
+addc a,r5
+mov  r5,a
+clr  a
+addc a,r4
+mov  dpl,r6
+mov  dph,r7
+mov  b,r5
+ret
+```
+
+The linker supplies both address bytes. The final two `addc` instructions propagate carry through the high word. The same optimization works with the operands reversed and with a named `const uint16_t` base. It requires a fixed XDATA symbol, optionally with a constant displacement, and single-use unsigned temporaries. An adjacent copy into a local stack slot can receive the sum directly.
+
+The [cursor example](sdcc/support/keil/addresses.c) keeps the caller's tag and reports overflow separately.
+
+```c
+uint8_t advance_packet(uint8_t tag, uint16_t offset, volatile CursorResult *out)
+{
+    uint32_t sum = (uint32_t)offset + (uint16_t)&queue[1].packet.low;
+    out->pointer = ((uint32_t)tag << 16) | (uint16_t)sum;
+    out->carry = (uint8_t)(sum >> 16);
+    return (uint8_t)(sum >> 8);
+}
+```
+
+With `tag = 0x82` and `offset = 0x1234`, the [simulator tests](sdcc/support/keil/extended.py) relink the same caller twice.
+
+| `queue` | Member | Full sum | `out->pointer` | `out->carry` | Return |
+| --- | --- | --- | --- | --- | --- |
+| `0x42fc` | `0x4303` | `0x00005537` | `0x825537` | 0 | `0x55` |
+| `0xfff8` | `0xffff` | `0x00011233` | `0x821233` | 1 | `0x12` |
+
 ## Word fields and callbacks
 
 ```c

@@ -1698,6 +1698,12 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
                "store the packed address and pointer directly through IDATA")
         rest, tail = rest.split("_packet_source:")
         direct = tail.split("_store_sources:")[1]
+        direct, offsets = direct.split("_packet_offset:")
+        packet, offsets = offsets.split("_queue_offset:")
+        queue, cursor = offsets.split("_advance_packet:")
+        for body in (packet, queue, cursor.split(".area")[0]):
+            expect(len(re.findall(r"(?:mov|add|addc)\s+a,#.*_queue", body)), 2,
+                   "add the relocated word without spilling a widened address")
         expect(len(re.findall(r"mov\s+@r[01],#.*_queue", direct)), 4,
                "store a tagged pointer and a plain word directly through IDATA")
         for code in rest.split("_add_transfer:"):
@@ -1789,6 +1795,8 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
                                   "dump /h xram 0x5170 0x517a 11",
                                   "dump /h xram 0x5180 0x518f 16",
                                   "dump /h xram 0x5190 0x5199 10",
+                                  "dump /h xram 0x51a0 0x51af 16",
+                                  "dump /h xram 0x51b0 0x51b5 6",
                                   "dump /h iram 0xb0 0xb7 8"])
         expected = b"".join(((base + i) & 0xffff).to_bytes(2, order)
                             for i in (5, 5, 0, 2, 7, 5 + 0x1234, 0, 7))
@@ -1825,6 +1833,12 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
         expect(dump(out, 0x5190, 10), ((base + 5 + 0x1234) & 0xffff).to_bytes(2, order) +
                (0x81230000 | (base + 7)).to_bytes(4, order) + source.to_bytes(4, order),
                "returned slot and two relocated sources survive the intervening calls")
+        sums = (base + 7, base + 8, base + 0x0104, base + 0xffff)
+        expect(dump(out, 0x51a0, 16), b"".join(x.to_bytes(4, order) for x in sums),
+               "widen the address without a selector and preserve carries in both operand orders")
+        total = base + 7 + 0x1234
+        expect(dump(out, 0x51b0, 6), (0x820000 | (total & 0xffff)).to_bytes(4, order) +
+               bytes([total >> 16, (total >> 8) & 255]), "carry stays separate from the caller's tag")
         values = (source, base + 5, source, 0x81230000 | (base + 7))
         expect(dump(out, 0x5130, 16), b"".join(x.to_bytes(4, order) for x in values),
                "selector, explicit truncation, direct argument and constant high word")

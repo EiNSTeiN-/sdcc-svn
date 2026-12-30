@@ -49,5 +49,10 @@ uint32_t packet_address(void);
 uint32_t queue_address(void);
 uint32_t address_with_carry(void);
 uint32_t signed_address(void);
+uint32_t packet_offset(uint16_t offset);
+uint32_t queue_offset(uint16_t offset);
+
+typedef struct { uint32_t pointer; uint8_t carry; } CursorResult;
+uint8_t advance_packet(uint8_t tag, uint16_t offset, volatile CursorResult *out);
 
 #endif

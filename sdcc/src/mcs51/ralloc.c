@@ -2217,7 +2217,7 @@ c51Volatile (operand *op)
 /* packRegsForAssign - register reduction for assignment           */
 /*-----------------------------------------------------------------*/
 static int
-packRegsForAssign (iCode * ic, eBBlock * ebp)
+packRegsForAssign (iCode * ic, eBBlock * ebp, const iCode *addressSum)
 {
   iCode *dic, *sic;
 
@@ -2349,7 +2349,8 @@ packRegsForAssign (iCode * ic, eBBlock * ebp)
     {
       /* the operation has only one symbol
          operator then we can pack */
-      if ((IC_LEFT (dic) && !IS_SYMOP (IC_LEFT (dic))) || (IC_RIGHT (dic) && !IS_SYMOP (IC_RIGHT (dic))))
+      if (dic == addressSum || (IC_LEFT (dic) && !IS_SYMOP (IC_LEFT (dic))) ||
+          (IC_RIGHT (dic) && !IS_SYMOP (IC_RIGHT (dic))))
         goto pack;
 
       if (!((IC_LEFT (dic) &&
@@ -3346,6 +3347,59 @@ c51XdataAddressCast (iCode *ic, sym_link *from_type, sym_link *to_type, bool arg
     (getSize (to_type) == 2 || c51PackedUse (ic, argument));
 }
 
+/* A conversion through unsigned int drops the pointer tag. A
+   subsequent conversion to unsigned long zero-extends that word. */
+static bool
+c51WidenedAddress (iCode *cast)
+{
+  operand *word = IC_RIGHT (cast);
+  iCode *def;
+
+  if (!c51SingleUnsigned (word, 2) || !c51SingleUnsigned (IC_RESULT (cast), 4))
+    return false;
+
+  def = OP_SYMBOL (word)->rematiCode;
+  return IS_CAST_ICODE (def) && IS_FARPTR (operandType (IC_RIGHT (def)));
+}
+
+/* Keep all four bytes of a widened sum, including carry out of the
+   address. Only the addend is a constant. The offset may be widened
+   between the address cast and the addition. */
+static bool
+c51AddressSum (iCode *cast, eBBlock *block)
+{
+  iCode *sum = cast->next, *copy;
+  operand *base = IC_RESULT (cast), *offset;
+
+  if (!c51WidenedAddress (cast))
+    return false;
+  if (IS_CAST_ICODE (sum))
+    sum = sum->next;
+  if (!sum || sum->op != '+' || sum->generated || !c51SingleUnsigned (IC_RESULT (sum), 4))
+    return false;
+
+  if (isOperandEqual (IC_LEFT (sum), base))
+    offset = IC_RIGHT (sum);
+  else if (isOperandEqual (IC_RIGHT (sum), base))
+    offset = IC_LEFT (sum);
+  else
+    return false;
+  if (!c51SingleUnsigned (offset, 4) || OP_SYMBOL (offset)->remat ||
+      (cast->next != sum && !isOperandEqual (IC_RESULT (cast->next), offset)))
+    return false;
+
+  /* The first assignment pass saw two register operands. With the
+     address now immediate, the sum can go straight to a local slot
+     under the same checks as a literal plus a register. */
+  copy = sum->next;
+  if (copy && copy->op == '=' && !POINTER_SET (copy) && !copy->generated &&
+      isOperandEqual (IC_RIGHT (copy), IC_RESULT (sum)) &&
+      IS_ITEMP (IC_RESULT (copy)) && OP_SYMBOL (IC_RESULT (copy))->onStack)
+    packRegsForAssign (copy, block, sum);
+
+  return true;
+}
+
 /* Preserve a symbolic low word until its one use. For a run-time
    high word this frees the register quartet needed by the shift.
    An immediate high word can travel with the address directly to
@@ -3355,13 +3409,9 @@ static bool
 c51PackedAddress (iCode *cast, bool argument)
 {
   iCode *pack = cast->next, *def;
-  operand *word = IC_RIGHT (cast), *wide = IC_RESULT (cast), *high;
+  operand *wide = IC_RESULT (cast), *high;
 
-  if (!c51SingleUnsigned (word, 2) || !c51SingleUnsigned (wide, 4))
-    return false;
-
-  def = OP_SYMBOL (word)->rematiCode;
-  if (!IS_CAST_ICODE (def) || !IS_FARPTR (operandType (IC_RIGHT (def))))
+  if (!c51WidenedAddress (cast))
     return false;
 
   if (c51PackedUse (cast, argument))
@@ -3451,7 +3501,7 @@ packRegisters (eBBlock ** ebpp, int blockno)
         {
           /* find assignment of the form TrueSym := iTempNN:1 */
           if (ic->op == '=' && !POINTER_SET (ic))
-            change += packRegsForAssign (ic, ebp);
+            change += packRegsForAssign (ic, ebp, NULL);
         }
     }
   while (change);
@@ -3537,7 +3587,8 @@ packRegisters (eBBlock ** ebpp, int blockno)
           sym_link *from_type = operandType (IC_RIGHT (ic));
           if ((IS_PTR (to_type) && IS_PTR (from_type))
               || (options.keil_xdata_addresses &&
-                  (c51XdataAddressCast (ic, from_type, to_type, false) || c51PackedAddress (ic, false))))
+                  (c51XdataAddressCast (ic, from_type, to_type, false) || c51PackedAddress (ic, false) ||
+                   c51AddressSum (ic, ebp))))
             {
               OP_SYMBOL (IC_RESULT (ic))->remat = 1;
               OP_SYMBOL (IC_RESULT (ic))->rematiCode = ic;
