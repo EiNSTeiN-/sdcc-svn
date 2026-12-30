@@ -933,6 +933,15 @@ keilPackedPointer (sym_link *target, sym_link *source)
     (IS_FARPTR (source) || IS_SMALL_PTR (source) || (IS_CODEPTR (source) && !IS_FUNCPTR (source)));
 }
 
+/* CODE objects have a 16-bit address. A function may require a bank
+   or a gate even when its pointer also uses CPOINTER. */
+bool
+keilSymbolicAddress (sym_link *type)
+{
+  return (options.keil_xdata_addresses && IS_FARPTR (type)) ||
+    (options.keil_code_addresses && IS_CODEPTR (type) && !IS_FUNCPTR (type) && getSize (type) == 2);
+}
+
 /* Casting to an address word discards the selector before any widening. */
 static bool
 keilWordCast (ast *expr)
@@ -944,13 +953,13 @@ keilWordCast (ast *expr)
    The explicit unsigned word cast drops any pointer tag, even in a C51
    pointer build. Leave ordinary pointer initializers on their usual path. */
 static ast *
-keilXdataWord (sym_link *type, ast *expr, unsigned long *upper)
+keilAddressWord (sym_link *type, ast *expr, unsigned long *upper)
 {
   ast *address, *base;
   unsigned long bits = 0;
   bool combined;
 
-  if (!options.keil_xdata_addresses || !IS_INT (type) || !IS_UNSIGNED (type) ||
+  if ((!options.keil_xdata_addresses && !options.keil_code_addresses) || !IS_INT (type) || !IS_UNSIGNED (type) ||
       (getSize (type) != 2 && getSize (type) != 4))
     return NULL;
 
@@ -979,7 +988,7 @@ keilXdataWord (sym_link *type, ast *expr, unsigned long *upper)
     return NULL;
 
   address = expr->right;
-  if (IS_ADDRESS_OF_OP (address) && IS_FARPTR (address->ftype))
+  if (IS_ADDRESS_OF_OP (address) && keilSymbolicAddress (address->ftype))
     base = address->left;
   else if (IS_AST_SYM_VALUE (address) && IS_ARRAY (address->ftype))
     base = address;
@@ -1000,7 +1009,9 @@ keilXdataWord (sym_link *type, ast *expr, unsigned long *upper)
         return NULL;
     }
 
-  if (!IS_AST_SYM_VALUE (base) || SPEC_SCLS (base->etype) != S_XDATA ||
+  if (!IS_AST_SYM_VALUE (base) ||
+      !((options.keil_xdata_addresses && SPEC_SCLS (base->etype) == S_XDATA) ||
+        (options.keil_code_addresses && SPEC_SCLS (base->etype) == S_CODE && keilWordCast (expr))) ||
       (AST_SYMBOL (base)->level && !IS_STATIC (base->etype) && !IS_EXTERN (base->etype)))
     return NULL;
   if (upper)
@@ -1025,7 +1036,7 @@ printIvalType (symbol * sym, sym_link * type, initList * ilist, struct dbuf_s *o
   /* list2val looks past a cast and can return the array itself.
      Resolve its address just as for an explicit &array[0]. */
   expr = ilist && ilist->type == INIT_NODE ? ilist->init.node : NULL;
-  word = expr ? keilXdataWord (type, expr, &upper) : NULL;
+  word = expr ? keilAddressWord (type, expr, &upper) : NULL;
   if (word || !(val = list2val (ilist, FALSE)) ||
       (options.keil_gptr && IS_INT (type) && IS_ARRAY (val->type) && IS_CAST_OP (expr)))
     {
@@ -1541,7 +1552,7 @@ printIvalArray (symbol * sym, sym_link * type, initList * ilist, struct dbuf_s *
       if ((IS_CHAR (type->next) || IS_INT (type->next)) && ilist->type == INIT_DEEP &&
           ilist->init.deep && ilist->init.deep->type == INIT_NODE &&
           !(options.keil_gptr && IS_INT (type->next) && IS_CAST_OP (ilist->init.deep->init.node)) &&
-          !keilXdataWord (type->next, ilist->init.deep->init.node, NULL))
+          !keilAddressWord (type->next, ilist->init.deep->init.node, NULL))
         {
           val = list2val (ilist->init.deep, TRUE);
           if (!val)

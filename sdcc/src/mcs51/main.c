@@ -56,6 +56,7 @@ static OPTION _mcs51_options[] =
     { 0, "--keil-active-bank", &options.keil_active_bank, "use the active register bank with the SDCC calling convention" },
     { 0, "--keil-stable-stack", &options.keil_stable_stack, "use allocation order for internal stack slots" },
     { 0, "--keil-xdata-addresses", &options.keil_xdata_addresses, "keep symbolic XDATA addresses in unsigned words and packed 32-bit values" },
+    { 0, "--keil-code-addresses", &options.keil_code_addresses, "keep symbolic CODE object addresses in unsigned words and packed 32-bit values" },
     { 0, "--keil-overlays", &options.keil_overlays, "allocate DATA, IDATA and XDATA locals with the link-time call graph" },
     { 0, "--function-sections", &options.function_sections, "emit a separate relocatable CODE area for each function" },
     { 0, "--keil-banks", &keilBanks, "SFR,mask,window,gates[,marker,strobe] for C51 CODE banks", CLAT_STRING },
@@ -262,6 +263,8 @@ _mcs51_finaliseOptions (void)
 
   if (options.keil_xdata_addresses)
     addSet (&preArgvSet, Safe_strdup ("-D__SDCC_KEIL_XDATA_ADDRESSES=1"));
+  if (options.keil_code_addresses)
+    addSet (&preArgvSet, Safe_strdup ("-D__SDCC_KEIL_CODE_ADDRESSES=1"));
 
   if (options.noXinitOpt)
     port->genXINIT=0;

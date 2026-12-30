@@ -84,7 +84,8 @@ typedef struct asmop
     {
       int from_cast_remat;      /* cast remat created this : immd2 field used for highest order */
       bool zero_extend;         /* use only the low byte of a C51 PDATA symbol */
-      bool packed_word;         /* unsigned XDATA address with a constant upper half */
+      bool packed_word;         /* unsigned address with a constant upper half */
+      bool code_address;        /* rematerialized CODE object, excluding functions */
       unsigned high_word;
       char *aop_immd1;          /* if immediate others are implied */
       char *aop_immd2;          /* cast remat will generate this   */

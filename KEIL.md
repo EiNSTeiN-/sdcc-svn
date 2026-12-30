@@ -16,6 +16,7 @@ Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com
 | Keep short register-only functions compact | Check an accumulator read, a mask and merge, [callback arguments](#passing-callbacks-by-name), tail calls, [forwarding before further work](#forwarding-arguments-before-further-work) and [a byte alongside a tagged pointer](#forwarding-acc-with-a-tagged-pointer) | Implemented for the expressions below |
 | Link a consistent runtime | Compare arithmetic, floats and memory operations against independent expectations | Covered by the runtime fixture in all six builds |
 | Place whole functions independently | Relink public and local calls, callbacks and bank bodies at different addresses | Implemented with [`--function-sections`](#independent-function-areas) and ASlink bases |
+| Keep placed data addresses symbolic | Move definitions without rebuilding callers, including packed calls and initializers | Implemented for [XDATA](#symbolic-xdata-word-addresses) and [CODE objects](#symbolic-code-object-addresses) |
 | Qualify each firmware build | Check its layout, addresses, calling convention, linked size and observations | Per consumer |
 
 ### TODOs
@@ -239,6 +240,57 @@ An explicit `(uint16_t)&bytes[0]` keeps only the address. If an existing helper 
 [The conversion tests](sdcc/support/keil/constants.c) cover literals, propagated values, runtime inputs, separate definitions, CODE records and XDATA initializers. A PDATA address uses the low byte of its symbol on the selected page. For a PDATA member at offset c2h the generic bytes are `fe 00 c2`, even when the linked symbol has a nonzero page byte. Returning `&window[1]` from a generic-pointer function with `window` linked at 12c1h loads DPL with c2h, DPH with zero and B with feh. A local read through the same known pointer can use `MOV R0,#(_window + 1)` and `MOVX A,@R0` with the page already selected. CODE addresses carry ffh. These rules apply to object pointers. Preserve the declared width and calling convention of callbacks.
 
 A single cast works for a named object address, array name or element address in a C51 static initializer. See [static XDATA address initializers](#static-xdata-address-initializers) for unsigned address words, explicit upper words and ordinary pointer layouts.
+
+### Symbolic CODE object addresses
+
+Use a CODE pointer for an interface that accepts one. A typed call such as `draw(&icons[16])` already carries the 16-bit address. Some interfaces store a packed integer or accept one as an argument. Compile those callers with `--keil-code-addresses` to keep the address of a CODE object available to the linker through unsigned integer casts. The option defines `__SDCC_KEIL_CODE_ADDRESSES` and works independently of `--keil-xdata-addresses`.
+
+An [owner](sdcc/support/keil/code_owner.c) can name a resource supplied by a separate image.
+
+```c
+const __code __at(0x31fc) uint8_t icons[32];
+```
+
+With no initializer, SDCC emits `_icons = 0x31fc`. This contributes no bytes to the image. The link layout must still preserve the bytes supplied by the resource. If the image already provides the bytes, a declaration such as `const __code __at(0x31fc) uint8_t first_marker;` can name the starting address without claiming an array length. Pass `&first_marker`. Check the image layout for the target before using an address shared with executable code. Put the placement in one translation unit and declare the object without `__at` in the [caller](sdcc/support/keil/code_addresses.c).
+
+```c
+extern const __code uint8_t icons[32];
+void show_icon(uint32_t source);
+
+uint32_t first_icon(void)
+{
+    return (uint32_t)&icons[0];
+}
+
+void display_second(void)
+{
+    show_icon((uint32_t)&icons[16]);
+}
+```
+
+With `-mmcs51 --model-large --stack-auto --fomit-frame-pointer --std-sdcc11 --opt-code-size --keil-data --keil-code-addresses`, `first_icon` takes eight bytes.
+
+```asm
+mov   dptr,#_icons
+mov   b,#0xff
+clr   a
+ret
+```
+
+The call passes DPTR = 320ch, B = ffh and A = 00h. Both `--keil-data` and `--keil-generic-pointers` give a direct wide cast the C51 CODE selector. If the caller uses the ordinary SDCC pointer convention and the receiver requires a C51 selector in an integer, write `0xff0000UL | (uint16_t)&icons[16]`. A cast through `uint16_t` discards any selector before widening.
+
+```c
+const __code uint32_t entries[] = {
+    0xff0000UL | (uint16_t)&icons[16],
+    (uint32_t)(uint16_t)&icons[1]
+};
+```
+
+The two entries in `--keil-data` order are `00 ff 32 0c` and `00 00 31 fd`. In little-endian order they are `0c 32 ff 00` and `fd 31 00 00`. A constant high word may be added or ORed with an address word when its low 16 bits are zero. A loaded pointer or a variable subscript requires runtime evaluation. A CODE address alone cannot select a bank. Use [bank entry declarations](#code-entries-and-banks) for banked functions.
+
+For a non-reentrant function that takes the packed integer as its second argument, SDCC can fill the four bytes of a non-volatile parameter slot in increasing address order. For example, `queue_icon(page, 0xff0000UL | (uint16_t)&icons[31])` in the large model with `--keil-data` stores `00 ff 32 1b` with three increments of DPTR. With an internal stack, the two address bytes remain independent relocations. If a known literal has two consecutive equal bytes, it can occasionally save a load that a relocatable address needs.
+
+The [tests](sdcc/support/keil/extended.py) link the same caller with the table at 31fch and ffe0h. They check the program image for unwanted resource bytes, inspect CODE initializers and simulate XDATA startup, return values and both argument positions.
 
 ### Symbolic XDATA word addresses
 

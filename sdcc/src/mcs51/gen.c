@@ -831,7 +831,8 @@ aopForRemat (symbol * sym)
       else if (IS_CAST_ICODE (ic))
         {
           from_type = operandType (IC_RIGHT (ic));
-          if (options.keil_xdata_addresses && IS_INT (from_type) && IS_UNSIGNED (from_type) &&
+          if ((options.keil_xdata_addresses || options.keil_code_addresses) &&
+              IS_INT (from_type) && IS_UNSIGNED (from_type) &&
               getSize (from_type) == 2 && operandSize (IC_RESULT (ic)) == 4)
             aop->aopu.aop_immd.packed_word = true;
           from_name = IS_SYMOP (IC_RIGHT (ic)) ? OP_SYMBOL (IC_RIGHT (ic))->name : NULL;
@@ -855,6 +856,8 @@ aopForRemat (symbol * sym)
     }
 
   aop->aopu.aop_immd.aop_immd1 = dbuf_detach_c_str (&dbuf);
+  aop->aopu.aop_immd.code_address = options.keil_code_addresses && ic->op == ADDRESS_OF &&
+    IS_CODEPTR (operandType (IC_RESULT (ic))) && !IS_FUNCPTR (operandType (IC_RESULT (ic)));
   /* set immd2 field if required */
   if (aop->aopu.aop_immd.from_cast_remat)
     {
@@ -862,9 +865,9 @@ aopForRemat (symbol * sym)
          linker's page byte is not part of a C51 one-byte pointer. */
       aop->aopu.aop_immd.zero_extend = options.keil_gptr && DCL_TYPE (from_type) == PPOINTER;
       ptr_type = pointerTypeToGPByte (DCL_TYPE (from_type), from_name, sym->name);
-      /* A direct pointer cast includes the active XDATA tag. An
+      /* A direct pointer cast includes the active memory space tag. An
          intervening unsigned word cast explicitly discarded it. */
-      if (options.keil_xdata_addresses && IS_FARPTR (from_type) &&
+      if (keilSymbolicAddress (from_type) &&
           IS_INT (sym->type) && IS_UNSIGNED (sym->type) && getSize (sym->type) == 4 &&
           !aop->aopu.aop_immd.packed_word)
         {
@@ -8711,6 +8714,33 @@ release:
   freeAsmop (left, NULL, ic, (RESULTONSTACK (ic) ? FALSE : TRUE));
 }
 
+/* A packed CODE address has no load dependencies. Fill a fixed
+   non-volatile parameter slot from its lowest address up, even when
+   the most significant byte comes first. This avoids backing up DPTR
+   between adjacent stores. */
+static bool
+c51StoreCodeParameter (operand *dest, operand *address, unsigned high)
+{
+  char byte[8];
+  int offset;
+
+  if (!options.keil_code_addresses || !options.keil_data ||
+      AOP_TYPE (address) != AOP_IMMD || !AOP (address)->aopu.aop_immd.code_address ||
+      !IS_TRUE_SYMOP (dest) || !OP_SYMBOL (dest)->_isparm || isOperandVolatile (dest, TRUE) ||
+      !IS_INT (operandType (dest)) || !IS_UNSIGNED (operandType (dest)) ||
+      AOP_SIZE (dest) != 4 || !isKeilObject (dest))
+    return false;
+
+  for (offset = 3; offset >= 2; offset--)
+    {
+      snprintf (byte, sizeof (byte), "#0x%02x", (high >> (8 * (offset - 2))) & 0xff);
+      aopPut (dest, byte, offset);
+    }
+  for (; offset >= 0; offset--)
+    aopPut (dest, aopGet (address, offset, FALSE, FALSE), offset);
+  return true;
+}
+
 /*-----------------------------------------------------------------*/
 /* genOr  - code for or                                            */
 /*-----------------------------------------------------------------*/
@@ -8759,6 +8789,9 @@ genOr (iCode * ic, iCode * ifx)
   if (AOP_TYPE (right) == AOP_LIT)
     {
       lit = ulFromVal (AOP (right)->aopu.aop_lit);
+      if (!(lit & 0xffff) && c51PackedImmediate (left) &&
+          c51StoreCodeParameter (result, left, AOP (left)->aopu.aop_immd.high_word | (lit >> 16)))
+        goto release;
     }
 
   size = AOP_SIZE (result);
@@ -13023,6 +13056,9 @@ genCast (iCode * ic)
                   p_type = PTR_TYPE (SPEC_OCLS (etype));
                 }
             }
+
+          if (p_type == CPOINTER && c51StoreCodeParameter (result, right, port->gp_tags.tag_code))
+            goto release;
 
           if (isKeilObject (result) && IS_GENPTR (ctype) && p_type != GPOINTER)
             {

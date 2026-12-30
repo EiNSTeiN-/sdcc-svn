@@ -1911,3 +1911,66 @@ def check_placed_xdata(cwd, cc, sim, flags):
                + bytes.fromhex("87 68 ff 00 04"), "placed argument, movable argument and samples")
         check_events(cwd, sim, addr["before"], addr["done"],
                      [("read", 0x5681), ("read", 0x5557), ("read", 0x5680)], [0x5556, base, base + 1])
+
+
+def check_code_addresses(cwd, cc, sim, flags):
+    # Use one caller for two externally supplied resources. The owner
+    # must contribute only a symbol, never bytes at its absolute address.
+    opts = [*flags, "--keil-code-addresses"]
+    stack = "--model-large" in flags and "--stack-auto" in flags
+    if stack and "--no-peep" not in flags:
+        bad = cwd / "bad_code.c"
+        bad.write_text("""#include <stdint.h>
+extern const __code uint8_t icons[32];
+extern const __code uint8_t *cursor;
+extern volatile uint8_t index;
+extern __xdata uint8_t queue[32];
+void callback(void);
+const uint32_t __code loaded = 0xff0000UL | (uint16_t)&cursor[1];
+const uint32_t __code indexed = 0xff0000UL | (uint16_t)&icons[index];
+const uint32_t __code overlap = 0xff0001UL | (uint16_t)&icons[1];
+const uint32_t __code carry = 0xff0001UL + (uint16_t)&icons[1];
+const uint32_t __code signed_word = 0xff0000UL | (int16_t)&icons[1];
+const uint32_t __code other = 0xff0000UL | (uint16_t)&queue[1];
+const uint32_t __code routine = 0xff0000UL | (uint16_t)&callback;
+""")
+        msg = run(cwd, cc, *opts, "-c", bad.name, reject=True)
+        rejected = 6 if "--keil-xdata-addresses" in flags else 7
+        expect(msg.count("error 2:"), rejected, "reject unsupported CODE relocations and keep XDATA separate")
+
+    run(cwd, cc, *opts, "-c", HERE / "code_addresses.c")
+    if "--model-large" in flags and "--stack-auto" not in flags:
+        body = (cwd / "code_addresses.asm").read_text().split("_send_icons:")[1].split(".area")[0]
+        expect(len(re.findall(r"mov\s+a,#.*_icons.*0x001f", body)), 2,
+               "store both address bytes directly in the second parameter slot")
+        expect("__decdptr" in body, False, "fill the non-volatile parameter slot in address order")
+    order = "big" if "--keil-data" in flags else "little"
+
+    def words(*values):
+        return b"".join(value.to_bytes(4, order) for value in values)
+
+    for base in (0x31fc, 0xffe0):
+        run(cwd, cc, *flags, f"-DICON_BASE={base}", "-c", HERE / "code_owner.c")
+        run(cwd, cc, *flags, "-o", "app.ihx", "code_owner.rel", "code_addresses.rel")
+        addr = symbols(cwd)
+        code = image(cwd)
+        expect(addr["icons"], base, "CODE owner placement")
+        expect(set(code).intersection(range(base, base + 32)), set(), "no CODE resource bytes emitted")
+        tagged = 0xff0000 | base
+        expect(bytes(code[addr["icon_offsets"] + i] for i in range(4)),
+               base.to_bytes(2, order) + (base + 31).to_bytes(2, order), "CODE address words")
+        expect(bytes(code[addr["icon_table"] + i] for i in range(12)),
+               words(tagged + 16, base + 1, 0x12340000 | base), "packed and zero-extended CODE words")
+        if stack:
+            load = b"\x90" + base.to_bytes(2, "big") + b"\x75\xf0\xff"
+            expect(bytes(code[addr["first_icon"] + i] for i in range(len(load))), load,
+                   "load the CODE address and selector directly into DPTR and B")
+        start = addr["initial_icons"]
+        out = simulate(cwd, sim, [f"break {addr['stop']}", "step 50000",
+                                  f"dump /h xram {start} {start + 7} 8",
+                                  "dump /h xram 0x5b00 0x5b0f 16", "dump /h xram 0x5b10 0x5b1c 13"])
+        expect(dump(out, start, 8), words(tagged + 16, base), "CODE addresses in startup data")
+        expect(dump(out, 0x5b00, 16), words(tagged, base + 16, tagged + 17, tagged + 16),
+               "return values, variable index and register argument")
+        expect(dump(out, 0x5b10, 13), words(tagged + 31, tagged + 1, 0x12340000 + base + 2) + b"\x65",
+               "second arguments with explicit or implicit selectors and a custom high word")

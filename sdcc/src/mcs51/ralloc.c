@@ -3354,11 +3354,11 @@ c51PackedUse (iCode *def, bool argument)
    unsigned long also preserves the active generic pointer tag. Reject
    intervening pointer conversions which may change or truncate it. */
 static bool
-c51XdataAddressCast (iCode *ic, sym_link *from_type, sym_link *to_type, bool argument)
+c51AddressCast (iCode *ic, sym_link *from_type, sym_link *to_type, bool argument)
 {
   iCode *def;
 
-  if (!IS_FARPTR (from_type) || !IS_INT (to_type) || !IS_UNSIGNED (to_type) ||
+  if (!keilSymbolicAddress (from_type) || !IS_INT (to_type) || !IS_UNSIGNED (to_type) ||
       !IS_ITEMP (IC_RESULT (ic)) || isOperandVolatile (IC_RESULT (ic), TRUE) ||
       (getSize (to_type) != 2 && !c51SingleUnsigned (IC_RESULT (ic), 4)))
     return false;
@@ -3367,23 +3367,28 @@ c51XdataAddressCast (iCode *ic, sym_link *from_type, sym_link *to_type, bool arg
   while (def && (def->op == '+' || def->op == '-'))
     def = OP_SYMBOL (IC_LEFT (def))->rematiCode;
 
-  return def && def->op == ADDRESS_OF && IS_FARPTR (operandType (IC_RESULT (def))) &&
+  return def && def->op == ADDRESS_OF && keilSymbolicAddress (operandType (IC_RESULT (def))) &&
+    DCL_TYPE (operandType (IC_RESULT (def))) == DCL_TYPE (from_type) &&
     (getSize (to_type) == 2 || c51PackedUse (ic, argument));
 }
 
 /* A conversion through unsigned int drops the pointer tag. A
    subsequent conversion to unsigned long zero-extends that word. */
-static bool
+static sym_link *
 c51WidenedAddress (iCode *cast)
 {
   operand *word = IC_RIGHT (cast);
   iCode *def;
+  sym_link *type;
 
   if (!c51SingleUnsigned (word, 2) || !c51SingleUnsigned (IC_RESULT (cast), 4))
-    return false;
+    return NULL;
 
   def = OP_SYMBOL (word)->rematiCode;
-  return IS_CAST_ICODE (def) && IS_FARPTR (operandType (IC_RIGHT (def)));
+  if (!IS_CAST_ICODE (def))
+    return NULL;
+  type = operandType (IC_RIGHT (def));
+  return keilSymbolicAddress (type) ? type : NULL;
 }
 
 /* Keep all four bytes of a widened sum, including carry out of the
@@ -3433,14 +3438,32 @@ static bool
 c51PackedAddress (iCode *cast, bool argument)
 {
   iCode *pack = cast->next, *def;
-  operand *wide = IC_RESULT (cast), *high;
+  operand *wide = IC_RESULT (cast), *high, *dest;
+  sym_link *from = c51WidenedAddress (cast);
 
-  if (!c51WidenedAddress (cast))
+  if (!from)
     return false;
 
   if (c51PackedUse (cast, argument))
     return true;
-  if (!pack || (pack->op != '|' && pack->op != '+') || !c51SingleUnsigned (IC_RESULT (pack), 4))
+  if (!pack || (pack->op != '|' && pack->op != '+'))
+    return false;
+
+  /* For a non-reentrant call the destination of the OR can already
+     be the parameter slot. Keep only the widened CODE word immediate.
+     The slot itself must still be written. */
+  dest = IC_RESULT (pack);
+  if (!argument && IS_CODEPTR (from) && IS_TRUE_SYMOP (dest) && OP_SYMBOL (dest)->_isparm &&
+      !isOperandOnStack (dest) && !isOperandVolatile (dest, TRUE) &&
+      IS_INT (operandType (dest)) && IS_UNSIGNED (operandType (dest)) && operandSize (dest) == 4 &&
+      isOperandEqual (IC_LEFT (pack), wide) && isOperandLiteral (IC_RIGHT (pack)) &&
+      !(operandLitValueUll (IC_RIGHT (pack)) & 0xffff))
+    {
+      pack->op = '|';
+      return true;
+    }
+
+  if (!c51SingleUnsigned (dest, 4))
     return false;
 
   if (isOperandEqual (IC_RIGHT (pack), wide))
@@ -3491,7 +3514,7 @@ c51PackAddressArguments (iCode *head)
       right = IC_RIGHT (ic);
       result = IC_RESULT (ic);
       if (!IS_ITEMP (right) || !OP_SYMBOL (right)->remat ||
-          (!c51XdataAddressCast (ic, operandType (right), operandType (result), true) &&
+          (!c51AddressCast (ic, operandType (right), operandType (result), true) &&
            !c51PackedAddress (ic, true)))
         continue;
 
@@ -3600,7 +3623,7 @@ packRegisters (eBBlock ** ebpp, int blockno)
         }
 
       /* Carry rematerialization through pointer casts and, when
-         requested, through integer casts of XDATA addresses. */
+         requested, through integer casts of XDATA and CODE object addresses. */
       if (ic->op == CAST &&
           IS_SYMOP (IC_RIGHT (ic)) &&
           OP_SYMBOL (IC_RIGHT (ic))->remat &&
@@ -3610,8 +3633,8 @@ packRegisters (eBBlock ** ebpp, int blockno)
           sym_link *to_type = operandType (IC_LEFT (ic));
           sym_link *from_type = operandType (IC_RIGHT (ic));
           if ((IS_PTR (to_type) && IS_PTR (from_type))
-              || (options.keil_xdata_addresses &&
-                  (c51XdataAddressCast (ic, from_type, to_type, false) || c51PackedAddress (ic, false) ||
+              || ((options.keil_xdata_addresses || options.keil_code_addresses) &&
+                  (c51AddressCast (ic, from_type, to_type, false) || c51PackedAddress (ic, false) ||
                    c51AddressSum (ic, ebp))))
             {
               OP_SYMBOL (IC_RESULT (ic))->remat = 1;
@@ -3983,7 +4006,7 @@ mcs51_assignRegisters (ebbIndex * ebbi)
     }
 
   /* Exclude rematerialized arguments from the call save masks. */
-  if (options.keil_xdata_addresses)
+  if (options.keil_xdata_addresses || options.keil_code_addresses)
     for (i = 0; i < count; i++)
       if (!ebbs[i]->noPath || ebbs[i]->entryLabel == entryLabel || ebbs[i]->entryLabel == returnLabel)
         c51PackAddressArguments (ebbs[i]->sch);

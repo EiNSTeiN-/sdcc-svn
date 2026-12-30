@@ -290,6 +290,7 @@ struct options
     int keil_active_bank;        /* MCS51 - use active registers with the SDCC calling convention */
     int keil_stable_stack;       /* MCS51 - assign stack slots in allocation order */
     int keil_xdata_addresses;    /* MCS51 - reuse symbolic XDATA addresses as 16-bit words */
+    int keil_code_addresses;     /* MCS51 - keep symbolic CODE object addresses in integers */
     int keil_overlays;           /* MCS51 - let sdld allocate automatic storage */
     int function_sections;       /* MCS51 - one relocatable CODE area per function */
     int stack_size;             /* MCS51/DS390 - Tells the linker to allocate this space for stack */
