@@ -1711,9 +1711,17 @@ def check_xdata_addresses(cwd, cc, sim, flags):
             prefix = bytes.fromhex("74 03 c0 e0 90") + (base + 5).to_bytes(2, "big")
             expect(bytes(code[addr["send_packet"] + i] for i in range(len(prefix))), prefix,
                    "push sizeof packet, then load its relocated address")
-            block = bytes(code[i] for i in range(addr["send_block"], addr["store_sources"]))
+            block = bytes(code[i] for i in range(addr["send_block"], addr["send_event"]))
             prefix = bytes.fromhex("74 01 c0 e0 90") + (base + 7).to_bytes(2, "big")
             expect(block.count(prefix), 1, "load the packed address after both stack parameters")
+            for name, end, offset in (("send_event", "send_record", 5), ("send_record", "copy_packet", 7)):
+                body = bytes(code[i] for i in range(addr[name], addr[end]))
+                pushes = b"".join(bytes([0x74, part, 0xc0, 0xe0])
+                                  for part in (base + offset).to_bytes(2, order))
+                expect(body.count(pushes), 1, name + " pushes both address bytes directly through A")
+            copy = bytes(code[i] for i in range(addr["copy_packet"], addr["store_sources"]))
+            expect(copy.count(b"\x90" + (base + 5).to_bytes(2, "big")), 1,
+                   "load the address into DPTR when forwarding an incoming stack parameter")
             if tag and "--no-peep" not in flags:
                 prefix = b"\x90" + (base + 5).to_bytes(2, "big") + bytes.fromhex("75 f0 01 e4")
                 jump = b"\x02" + addr["accept_source"].to_bytes(2, "big")
@@ -1726,6 +1734,8 @@ def check_xdata_addresses(cwd, cc, sim, flags):
                                   "dump /h iram 0xa0 0xa7 8", "dump /h iram 0xa8 0xaf 8",
                                   "dump /h xram 0x5130 0x513f 16", "dump /h xram 0x5140 0x5147 8",
                                   "dump /h xram 0x5150 0x515f 16",
+                                  "dump /h xram 0x5160 0x516f 16",
+                                  "dump /h xram 0x5170 0x517a 11",
                                   "dump /h iram 0xb0 0xb7 8"])
         expected = b"".join(((base + i) & 0xffff).to_bytes(2, order)
                             for i in (5, 5, 0, 2, 7, 5 + 0x1234, 0, 7))
@@ -1748,6 +1758,12 @@ def check_xdata_addresses(cwd, cc, sim, flags):
         expect(dump(out, 0x5150, 16), b"".join(x.to_bytes(4, order) for x in sent) +
                b"\x03\x01" + (0x8123).to_bytes(2, order),
                "two packed addresses, live return value, lengths and destination")
+        events = (source, 0x10000 | (base + 7), 0xa9f1be07)
+        expect(dump(out, 0x5160, 16), b"".join(x.to_bytes(4, order) for x in events) +
+               b"\x02\x03" + (0x4567).to_bytes(2, order),
+               "packed stack parameters, live return value, event kinds and destination")
+        expect(dump(out, 0x5170, 11), source.to_bytes(4, order) + (0x12c3fe42).to_bytes(4, order) +
+               (3).to_bytes(2, order) + b"\x96", "packed destination, forwarded source, length and live status")
         values = (source, base + 5, source, 0x81230000 | (base + 7))
         expect(dump(out, 0x5130, 16), b"".join(x.to_bytes(4, order) for x in values),
                "selector, explicit truncation, direct argument and constant high word")

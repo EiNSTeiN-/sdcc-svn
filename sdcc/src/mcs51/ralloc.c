@@ -3145,24 +3145,36 @@ c51SingleUnsigned (operand *op, unsigned size)
     bitVectnBitsOn (OP_DEFS (op)) == 1 && bitVectnBitsOn (OP_USES (op)) == 1;
 }
 
-/* Only a direct use can consume a single-use unsigned long. A first
-   register argument may follow constant parameters on the internal
-   stack. Those pushes neither use the address nor change its value. */
+/* Keep the address symbolic until its single use. A direct call can
+   take it in the first register argument or in an internal stack slot.
+   Literal pushes and copies from incoming stack slots stay in order.
+   Neither needs a register holding the address. */
 static bool
 c51PackedUse (iCode *def, bool argument)
 {
   iCode *use = def->next;
   operand *value = IC_RESULT (def);
+  bool pushed = false;
 
   if (argument && !options.useXstack)
-    while (use && !use->generated && use->op == IPUSH && use->parmPush && isOperandLiteral (IC_LEFT (use)))
-      use = use->next;
+    while (use && !use->generated && use->op == IPUSH && use->parmPush)
+      {
+        operand *parm = IC_LEFT (use);
+
+        if (IS_ITEMP (parm) && isOperandEqual (parm, value) && operandSize (parm) == 4)
+          pushed = true;
+        else if (!isOperandLiteral (parm) &&
+                 !(IS_TRUE_SYMOP (parm) && OP_SYMBOL (parm)->_isparm && isOperandOnStack (parm) &&
+                   !isOperandVolatile (parm, TRUE)))
+          return false;
+        use = use->next;
+      }
 
   if (!use || use->generated)
     return false;
 
   if (argument)
-    return use->op == SEND && use->argreg == 1 && isOperandEqual (IC_LEFT (use), value) &&
+    return use->op == SEND && use->argreg == 1 && (pushed || isOperandEqual (IC_LEFT (use), value)) &&
       use->next && use->next->op == CALL && !FUNC_ISKEIL (operandType (IC_LEFT (use->next)));
 
   if (POINTER_SET (use))
@@ -3282,7 +3294,7 @@ c51PackAddressArguments (iCode *head)
            !c51PackedAddress (ic, true)))
         continue;
 
-      /* genSend requests an immediate for a rematerializable spill. */
+      /* genSend and genIpush request an immediate for a rematerializable spill. */
       sym = OP_SYMBOL (result);
       sym->remat = sym->isspilt = 1;
       sym->rematiCode = ic;

@@ -359,7 +359,60 @@ ret
 
 The caller takes 17 bytes. With `queue` at `0x42fc`, the callee receives `0x00014301UL` in A, B and DPTR and finds the length at `SP - 2` on entry. With ordinary SDCC pointers, use `0x010000UL | (uint16_t)&queue[1].packet` for the same integer format. The [`send_block` test](sdcc/support/keil/addresses.c) uses an explicit selector, pushes two constant arguments and preserves a live value across the call.
 
-The short form needs a known XDATA symbol and a single-use unsigned long. An ordinary return or IDATA store must use it immediately. For a direct call with the first argument in registers, the compiler can also load the address after consecutive literal arguments pushed on the internal stack. It leaves their order unchanged. A variable argument, an external stack push, an indirect call or a `__keil` register call keeps the usual handling. The same rules apply to a constant high word over a zero-extended address. Loaded pointers, signed extensions and intervening memory-space conversions retain their existing handling.
+The short form needs a known XDATA symbol and a single-use unsigned long. An ordinary return or IDATA store must use it immediately. A direct call can also push literals or forward nonvolatile parameters from the incoming stack before loading the address into registers. The compiler keeps the argument pushes in order. The same rules apply to a constant high word over a zero-extended address. Loaded pointers, signed extensions and intervening memory-space conversions retain their existing handling.
+
+#### Passing a packed address on the internal stack
+
+The same `--keil-xdata-addresses` option works when a direct call takes a packed address in a later argument. The [event caller](sdcc/support/keil/addresses.c) passes a byte in DPL and a four-byte integer on the stack.
+
+```c
+void accept_event(uint8_t kind, uint32_t source);
+
+void send_event(void)
+{
+    accept_event(2, (uint32_t)&queue[1].packet);
+}
+```
+
+With the large stack-auto flags above and `--keil-generic-pointers`, the compiler pushes the two relocated address bytes, the selector and the high zero directly through A.
+
+```asm
+mov   a,#(_queue + 0x0005)
+push  acc
+mov   a,#((_queue + 0x0005) >> 8)
+push  acc
+mov   a,#0x01
+push  acc
+clr   a
+push  acc
+mov   dpl,#0x02
+lcall _accept_event
+mov   a,sp
+add   a,#0xfc
+mov   sp,a
+ret
+```
+
+For the same `queue` at `0x42fc`, both C51 layouts pass `0x00014301UL`. The parameter is an integer, so its push order follows the integer layout.
+
+| Flags added to the large stack-auto build | Bytes pushed in order | Caller bytes |
+| --- | --- | ---: |
+| `--keil-generic-pointers` | `01 43 01 00` | 28 |
+| `--keil-data` | `00 01 43 01` | 27 |
+
+The [record caller](sdcc/support/keil/addresses.c) uses an explicit upper word and a third argument. With ordinary SDCC pointers, the explicit upper word is still required for this format. Both bytes of the address remain relocatable.
+
+The first argument can also be a packed address when the caller forwards another parameter from its own stack frame.
+
+```c
+uint8_t copy_packet(uint8_t status, uint32_t source)
+{
+    accept_copy((uint32_t)&queue[1].packet, source, sizeof queue[1].packet);
+    return status;
+}
+```
+
+Here SDCC saves `status`, pushes the two-byte count and the four bytes of `source`, then loads the destination in DPTR, B and A. The [two-unit tests](sdcc/support/keil/address_owner.c) check the values and the returned status. The compiler only looks through consecutive internal stack parameter pushes that lead to an ordinary direct call with the first argument in registers. It stops at a volatile read, a register-sourced variable argument or other intervening code. External stack pushes, indirect calls and `__keil` register calls keep their usual handling.
 
 #### Passing a placed XDATA address on the stack
 

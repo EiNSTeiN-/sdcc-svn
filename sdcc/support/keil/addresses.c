@@ -109,6 +109,23 @@ uint32_t send_block(uint32_t value)
     return value;
 }
 
+void send_event(void)
+{
+    accept_event(2, (uint32_t)&queue[1].packet);
+}
+
+uint32_t send_record(uint32_t value)
+{
+    accept_record(3, 0x010000UL | (uint16_t)&queue[1].packet.low, 0x4567);
+    return value;
+}
+
+uint8_t copy_packet(uint8_t status, uint32_t source)
+{
+    accept_copy((uint32_t)&queue[1].packet, source, sizeof queue[1].packet);
+    return status;
+}
+
 void store_sources(uint32_t __idata *p)
 {
     p[0] = (uint32_t)&queue[1].packet;

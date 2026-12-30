@@ -10,6 +10,12 @@ static volatile __xdata __at(0x5140) uint32_t preserved[2];
 static volatile __xdata __at(0x5150) uint32_t sent[3];
 static volatile __xdata __at(0x515c) uint8_t lengths[2];
 static volatile __xdata __at(0x515e) uint16_t target;
+static volatile __xdata __at(0x5160) uint32_t events[3];
+static volatile __xdata __at(0x516c) uint8_t kinds[2];
+static volatile __xdata __at(0x516e) uint16_t record_target;
+static volatile __xdata __at(0x5170) uint32_t copied[2];
+static volatile __xdata __at(0x5178) uint16_t copy_length;
+static volatile __xdata __at(0x517a) uint8_t copy_status;
 static __idata __at(0xb0) uint32_t stored[2];
 static __idata __at(0xa0) Transfer transfer;
 static __idata __at(0xa8) uint32_t words[2];
@@ -30,6 +36,26 @@ void accept_block(uint32_t source, uint8_t length, uint16_t destination)
     sent[1] = source;
     lengths[1] = length;
     target = destination;
+}
+
+void accept_event(uint8_t kind, uint32_t source)
+{
+    events[0] = source;
+    kinds[0] = kind;
+}
+
+void accept_record(uint8_t kind, uint32_t source, uint16_t destination)
+{
+    events[1] = source;
+    kinds[1] = kind;
+    record_target = destination;
+}
+
+void accept_copy(uint32_t destination, uint32_t source, uint16_t count)
+{
+    copied[0] = destination;
+    copied[1] = source;
+    copy_length = count;
 }
 
 void load_slot(uint16_t slot)
@@ -70,6 +96,9 @@ void main(void)
     send_pair();
     send_packet();
     sent[2] = send_block(0x9876fedcUL);
+    send_event();
+    events[2] = send_record(0xa9f1be07UL);
+    copy_status = copy_packet(0x96, 0x12c3fe42UL);
     store_sources(stored);
     stop();
 }
