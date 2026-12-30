@@ -18,6 +18,9 @@ static volatile __xdata __at(0x5178) uint16_t copy_length;
 static volatile __xdata __at(0x517a) uint8_t copy_status;
 static volatile __xdata __at(0x5180) uint16_t slots[2];
 static volatile __xdata __at(0x5184) uint32_t arguments[3];
+static volatile __xdata __at(0x5190) uint16_t published_slot;
+static volatile __xdata __at(0x5192) uint32_t published_source;
+static volatile __xdata __at(0x5196) uint32_t first_source;
 static __idata __at(0xb0) uint32_t stored[2];
 static __idata __at(0xa0) Transfer transfer;
 static __idata __at(0xa8) uint32_t words[2];
@@ -72,6 +75,17 @@ void accept_field(volatile __xdata uint8_t *field, uint32_t source)
     arguments[1] = source;
 }
 
+uint16_t reserve_slot(void)
+{
+    return addresses[5];
+}
+
+void publish_slot(uint16_t slot, uint32_t source)
+{
+    published_slot = slot;
+    published_source = source;
+}
+
 void load_slot(uint16_t slot)
 {
     addresses[0] = slot;
@@ -115,6 +129,9 @@ void main(void)
     copy_status = copy_packet(0x96, 0x12c3fe42UL);
     send_slot();
     arguments[2] = send_field(0x884411efUL);
+    send_reserved();
+    first_source = published_source;
+    send_flagged();
     store_sources(stored);
     stop();
 }

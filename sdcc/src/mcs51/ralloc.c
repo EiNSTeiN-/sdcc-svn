@@ -3176,6 +3176,47 @@ c51ArgumentAddress (iCode *ic, operand *previous)
   return IS_CAST_ICODE (ic) ? c51SingleUnsigned (result, 2) : IS_FARPTR (operandType (result));
 }
 
+/* A packed address kept across a call can add four registers to the
+   caller's save set. Rematerialize it at its single parameter push.
+   The address is constant, so all loads and calls stay in order. */
+static bool
+c51PushAfterCall (iCode *def)
+{
+  iCode *ic, *push;
+  bool crossedCall = false;
+
+  /* c51SingleUnsigned has established a unique consumer. */
+  push = hTabItemWithKey (iCodehTab, bitVectFirstBit (OP_USES (IC_RESULT (def))));
+  if (!push || push->op != IPUSH || !push->parmPush || push->generated ||
+      !isOperandEqual (IC_LEFT (push), IC_RESULT (def)))
+    return false;
+
+  /* The instruction chain ends at the basic block boundary here. */
+  for (ic = def->next; ic && ic != push; ic = ic->next)
+    {
+      if (ic->generated || ic->op == PCALL || ic->op == INLINEASM)
+        return false;
+      if (ic->op == CALL)
+        {
+          if (FUNC_ISKEIL (operandType (IC_LEFT (ic))))
+            return false;
+          crossedCall = true;
+        }
+    }
+  if (!ic || !crossedCall)
+    return false;
+
+  while (ic && ic->op == IPUSH && ic->parmPush)
+    {
+      if (ic->generated || IS_OP_RUONLY (IC_LEFT (ic)) || IS_OP_ACCUSE (IC_LEFT (ic)))
+        return false;
+      ic = ic->next;
+    }
+  return ic && !ic->generated && ic->op == SEND && ic->argreg == 1 &&
+    !IS_OP_RUONLY (IC_LEFT (ic)) && !IS_OP_ACCUSE (IC_LEFT (ic)) &&
+    ic->next && !ic->next->generated && ic->next->op == CALL && !FUNC_ISKEIL (operandType (IC_LEFT (ic->next)));
+}
+
 /* Keep the address symbolic until its single use. A direct call can
    take it in the first register argument or in an internal stack slot.
    Literal pushes and copies from incoming stack slots stay in order.
@@ -3189,6 +3230,9 @@ c51PackedUse (iCode *def, bool argument)
 
   if (argument && !options.useXstack)
     {
+      if (c51PushAfterCall (def))
+        return true;
+
       while (use && !use->generated && c51ArgumentAddress (use, first))
         {
           first = IC_RESULT (use);
@@ -3299,6 +3343,8 @@ c51PackedAddress (iCode *cast, bool argument)
 
   pack->op = '|';
   OP_SYMBOL (IC_RESULT (pack))->remat = 1;
+  if (argument)
+    OP_SYMBOL (IC_RESULT (pack))->isspilt = 1;
   OP_SYMBOL (IC_RESULT (pack))->rematiCode = pack;
   OP_SYMBOL (IC_RESULT (pack))->usl.spillLoc = NULL;
   return true;
@@ -3306,9 +3352,8 @@ c51PackedAddress (iCode *cast, bool argument)
 
 /* Keep register allocation independent of the short argument load.
    Freeing a register quartet earlier can make a different live value
-   occupy it, adding a save and restore across the call. At this point
-   only replace single-use address temporaries. The existing call
-   masks and stack layout still cover every other live value. */
+   occupy it, adding a save and restore across the call. Only replace
+   single-use address temporaries once other assignments are final. */
 static void
 c51PackAddressArguments (iCode *head)
 {
@@ -3323,9 +3368,6 @@ c51PackAddressArguments (iCode *head)
       if (!IS_CAST_ICODE (ic) || !next || ic->generated || next->generated ||
           !c51SingleUnsigned (IC_RESULT (ic), 4) || OP_SYMBOL (IC_RESULT (ic))->remat)
         continue;
-      if (next->op != SEND && next->op != IPUSH && next->op != ADDRESS_OF &&
-          ((next->op != '|' && next->op != '+') || !isOperandLiteral (IC_RIGHT (next))))
-        continue;
 
       right = IC_RIGHT (ic);
       result = IC_RESULT (ic);
@@ -3338,10 +3380,6 @@ c51PackAddressArguments (iCode *head)
       sym = OP_SYMBOL (result);
       sym->remat = sym->isspilt = 1;
       sym->rematiCode = ic;
-      /* c51PackedAddress normalizes a constant upper word to OR.
-         SEND and IPUSH have no result. */
-      if (next->op == '|')
-        OP_SYMBOL (IC_RESULT (next))->isspilt = 1;
     }
 }
 
@@ -3824,6 +3862,12 @@ mcs51_assignRegisters (ebbIndex * ebbi)
       _G.dataExtend = 0;
     }
 
+  /* Exclude rematerialized arguments from the call save masks. */
+  if (options.keil_xdata_addresses)
+    for (i = 0; i < count; i++)
+      if (!ebbs[i]->noPath || ebbs[i]->entryLabel == entryLabel || ebbs[i]->entryLabel == returnLabel)
+        c51PackAddressArguments (ebbs[i]->sch);
+
   /* after that create the register mask
      for each of the instruction */
   createRegMask (ebbs, count);
@@ -3854,8 +3898,6 @@ mcs51_assignRegisters (ebbIndex * ebbi)
   /* now get back the chain */
   ic = iCodeLabelOptimize (iCodeFromeBBlock (ebbs, count));
 
-  if (options.keil_xdata_addresses)
-    c51PackAddressArguments (ic);
   gen51Code (ic);
 
   /* free up any _G.stackSpil locations allocated */

@@ -501,7 +501,51 @@ uint32_t send_field(uint32_t value)
 }
 ```
 
-Here DPTR receives `0x4303`, the packed argument is `0x0001510aUL` and the caller preserves `value` across the call. The optimization follows a single-use address of a named object through constant offsets and an optional unsigned word cast. A runtime index, a pointer read from memory or a call to compute the destination requires the ordinary evaluation sequence.
+Here DPTR receives `0x4303`, the packed argument is `0x0001510aUL` and the caller preserves `value` across the call. The compiler follows a single-use address of a named object through constant offsets and an optional unsigned word cast. A runtime index or a pointer read from memory still requires evaluation.
+
+#### Keeping an XDATA address across a call
+
+A [caller](sdcc/support/keil/addresses.c) can name the packet before another function chooses its destination. The [owner](sdcc/support/keil/address_owner.c) supplies the placement, `reserve_slot` and `publish_slot`.
+
+```c
+extern volatile __xdata Message queue[2];
+uint16_t reserve_slot(void);
+void publish_slot(uint16_t slot, uint32_t source);
+
+void send_reserved(void)
+{
+    uint32_t source = (uint32_t)&queue[1].packet;
+    uint16_t slot = reserve_slot();
+    publish_slot(slot, source);
+}
+```
+
+With `-mmcs51 --model-large --stack-auto --fomit-frame-pointer --std-sdcc11 --opt-code-size --keil-xdata-addresses --keil-generic-pointers --keil-active-bank` this function takes 36 bytes. SDCC keeps the returned slot in the active bank's R2 and R3 while it pushes the packet address.
+
+```asm
+lcall _reserve_slot
+mov   r2,dpl
+mov   r3,dph
+mov   a,#(_queue + 0x0005)
+push  acc
+mov   a,#((_queue + 0x0005) >> 8)
+push  acc
+mov   a,#0x01
+push  acc
+clr   a
+push  acc
+mov   dpl,r2
+mov   dph,r3
+lcall _publish_slot
+mov   a,sp
+add   a,#0xfc
+mov   sp,a
+ret
+```
+
+With `queue` at `0x42fc`, the pushes carry `01 43 01 00`. Substituting `--keil-data` for `--keil-generic-pointers` gives `00 01 43 01` and a 35-byte function. Moving the owner to `0xfff8` changes the address word to `0xfffd` without recompiling the caller.
+
+SDCC chooses the registers first, then omits the constant address from the registers saved across `reserve_slot`. This applies to a single use on the internal stack of a direct call within the same basic block. Calls, volatile accesses and other arguments retain their order. Indirect calls, inline assembly and calls using the Keil register convention between the definition and push prevent this optimization.
 
 #### Passing a placed XDATA address on the stack
 

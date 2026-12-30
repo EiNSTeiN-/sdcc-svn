@@ -158,6 +158,20 @@ uint32_t send_field(uint32_t value)
     return value;
 }
 
+void send_reserved(void)
+{
+    uint32_t source = (uint32_t)&queue[1].packet;
+    uint16_t slot = reserve_slot();
+    publish_slot(slot, source);
+}
+
+void send_flagged(void)
+{
+    uint32_t source = 0x81230000UL | (uint16_t)&queue[1].packet.low;
+    uint16_t slot = reserve_slot();
+    publish_slot(slot, source);
+}
+
 void store_sources(uint32_t __idata *p)
 {
     p[0] = (uint32_t)&queue[1].packet;
