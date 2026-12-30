@@ -20,6 +20,7 @@ uint32_t packet_source(void);
 uint32_t packet_word(void);
 void accept_source(uint32_t source);
 void send_source(void);
+uint32_t preserve_source(uint32_t value);
 void send_pair(void);
 void store_sources(uint32_t __idata *p);
 void load_slot(uint16_t slot);

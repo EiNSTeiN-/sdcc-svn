@@ -319,6 +319,18 @@ A direct return of the same integer ends with `ret` in place of `ljmp` and takes
 
 The [IDATA store test](sdcc/support/keil/addresses.c) also writes the two forms directly through an internal RAM pointer. In a unit that already uses C51 generic pointers, `p->source = (uint32_t)&queue[1].packet;` supplies the same four bytes as the explicit selector in the [transfer example](#storing-a-packed-address-in-idata). With ordinary SDCC pointers, retain an explicit upper word when the integer format requires it. Only enable a C51 pointer layout on a compatible object and library boundary.
 
+A live value can also cross the call. The [preservation test](sdcc/support/keil/addresses.c) uses the same symbolic argument while the incoming integer is still needed.
+
+```c
+uint32_t preserve_source(uint32_t value)
+{
+    accept_source((uint32_t)&queue[1].packet);
+    return value;
+}
+```
+
+The compiler chooses the direct argument load after register allocation. It can load DPTR, B and A as above and keep the saves and restores required for `value`. The simulator checks both the received address and the full 32-bit return.
+
 The short form needs a known XDATA symbol and a single-use unsigned long consumed immediately by a direct first-register argument, an ordinary return or an IDATA store. A constant high word over a zero-extended address can use the same path. Loaded pointers, signed extensions, intervening memory-space conversions and `__keil` register calls retain their existing handling.
 
 #### Passing a placed XDATA address on the stack

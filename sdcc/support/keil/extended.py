@@ -1716,7 +1716,8 @@ def check_xdata_addresses(cwd, cc, sim, flags):
                                   "dump /h xram 0x5100 0x510f 16", "dump /h xram 0x5110 0x511f 16",
                                   "dump /h xram 0x5120 0x5123 4", "dump /h xram 0x5124 0x512b 8",
                                   "dump /h iram 0xa0 0xa7 8", "dump /h iram 0xa8 0xaf 8",
-                                  "dump /h xram 0x5130 0x513f 16", "dump /h iram 0xb0 0xb7 8"])
+                                  "dump /h xram 0x5130 0x513f 16", "dump /h xram 0x5140 0x5147 8",
+                                  "dump /h iram 0xb0 0xb7 8"])
         expected = b"".join(((base + i) & 0xffff).to_bytes(2, order)
                             for i in (5, 5, 0, 2, 7, 5 + 0x1234, 0, 7))
         expect(dump(out, 0x5100, 16), expected, "XDATA address words")
@@ -1732,6 +1733,8 @@ def check_xdata_addresses(cwd, cc, sim, flags):
         expect(dump(out, 0x5124, 8), (0x81fe0000 | (base + 7)).to_bytes(4, order) +
                (0xffff0000 + base + 5).to_bytes(4, order), "runtime high word and linked low word")
         source = (tag << 16) | (base + 5)
+        expect(dump(out, 0x5140, 8), (0x4387fe19).to_bytes(4, order) + source.to_bytes(4, order),
+               "preserve the incoming value across the direct argument call")
         values = (source, base + 5, source, 0x81230000 | (base + 7))
         expect(dump(out, 0x5130, 16), b"".join(x.to_bytes(4, order) for x in values),
                "selector, explicit truncation, direct argument and constant high word")

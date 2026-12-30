@@ -87,6 +87,12 @@ void send_source(void)
     accept_source((uint32_t)&queue[1].packet);
 }
 
+uint32_t preserve_source(uint32_t value)
+{
+    accept_source((uint32_t)&queue[1].packet);
+    return value;
+}
+
 void send_pair(void)
 {
     accept_source(0x81230000UL | (uint16_t)&queue[1].packet.low);

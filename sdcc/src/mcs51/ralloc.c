@@ -3149,13 +3149,17 @@ c51SingleUnsigned (operand *op, unsigned size)
    integer operations and the C51 register calling convention on their
    normal paths. */
 static bool
-c51PackedUse (iCode *def)
+c51PackedUse (iCode *def, bool argument)
 {
   iCode *use = def->next;
   operand *value = IC_RESULT (def);
 
   if (!use || use->generated)
     return false;
+
+  if (argument)
+    return use->op == SEND && use->argreg == 1 && isOperandEqual (IC_LEFT (use), value) &&
+      use->next && use->next->op == CALL && !FUNC_ISKEIL (operandType (IC_LEFT (use->next)));
 
   if (POINTER_SET (use))
     {
@@ -3174,21 +3178,20 @@ c51PackedUse (iCode *def)
         IC_LEFT (use) && isOperandEqual (IC_LEFT (use), value);
     }
 
-  return use->op == SEND && use->argreg == 1 && isOperandEqual (IC_LEFT (use), value) &&
-    use->next && use->next->op == CALL && !FUNC_ISKEIL (operandType (IC_LEFT (use->next)));
+  return false;
 }
 
 /* A cast to a word keeps the two address bytes. A direct cast to
    unsigned long also preserves the active generic pointer tag. Reject
    intervening pointer conversions which may change or truncate it. */
 static bool
-c51XdataAddressCast (iCode *ic, sym_link *from_type, sym_link *to_type)
+c51XdataAddressCast (iCode *ic, sym_link *from_type, sym_link *to_type, bool argument)
 {
   iCode *def;
 
   if (!IS_FARPTR (from_type) || !IS_INT (to_type) || !IS_UNSIGNED (to_type) ||
       !IS_ITEMP (IC_RESULT (ic)) || isOperandVolatile (IC_RESULT (ic), TRUE) ||
-      (getSize (to_type) != 2 && (!c51SingleUnsigned (IC_RESULT (ic), 4) || !c51PackedUse (ic))))
+      (getSize (to_type) != 2 && (!c51SingleUnsigned (IC_RESULT (ic), 4) || !c51PackedUse (ic, argument))))
     return false;
 
   def = OP_SYMBOL (IC_RIGHT (ic))->rematiCode;
@@ -3204,7 +3207,7 @@ c51XdataAddressCast (iCode *ic, sym_link *from_type, sym_link *to_type)
    a store, argument or return. The words occupy disjoint bits,
    so addition needs no carry and can use the same OR instructions. */
 static bool
-c51PackedAddress (iCode *cast)
+c51PackedAddress (iCode *cast, bool argument)
 {
   iCode *pack = cast->next, *def;
   operand *word = IC_RIGHT (cast), *wide = IC_RESULT (cast), *high;
@@ -3216,7 +3219,7 @@ c51PackedAddress (iCode *cast)
   if (!IS_CAST_ICODE (def) || !IS_FARPTR (operandType (IC_RIGHT (def))))
     return false;
 
-  if (c51PackedUse (cast))
+  if (c51PackedUse (cast, argument))
     return true;
   if (!pack || (pack->op != '|' && pack->op != '+') || !c51SingleUnsigned (IC_RESULT (pack), 4))
     return false;
@@ -3224,7 +3227,7 @@ c51PackedAddress (iCode *cast)
   if (isOperandEqual (IC_RIGHT (pack), wide))
     {
       high = IC_LEFT (pack);
-      if (!c51SingleUnsigned (high, 4))
+      if (argument || !c51SingleUnsigned (high, 4))
         return false;
       def = hTabItemWithKey (iCodehTab, bitVectFirstBit (OP_DEFS (high)));
       if (!def || def->op != LEFT_OP || !isOperandLiteral (IC_RIGHT (def)) ||
@@ -3235,7 +3238,7 @@ c51PackedAddress (iCode *cast)
     }
 
   if (!isOperandEqual (IC_LEFT (pack), wide) || !isOperandLiteral (IC_RIGHT (pack)) ||
-      (operandLitValueUll (IC_RIGHT (pack)) & 0xffff) || !c51PackedUse (pack))
+      (operandLitValueUll (IC_RIGHT (pack)) & 0xffff) || !c51PackedUse (pack, argument))
     return false;
 
   pack->op = '|';
@@ -3243,6 +3246,45 @@ c51PackedAddress (iCode *cast)
   OP_SYMBOL (IC_RESULT (pack))->rematiCode = pack;
   OP_SYMBOL (IC_RESULT (pack))->usl.spillLoc = NULL;
   return true;
+}
+
+/* Keep register allocation independent of the short argument load.
+   Freeing a register quartet earlier can make a different live value
+   occupy it, adding a save and restore across the call. At this point
+   only replace adjacent, single-use temporaries. The existing call
+   masks and stack layout still cover every other live value. */
+static void
+c51PackAddressArguments (iCode *head)
+{
+  iCode *ic;
+
+  for (ic = head; ic; ic = ic->next)
+    {
+      iCode *next = ic->next;
+      operand *right, *result;
+      symbol *sym;
+
+      if (!IS_CAST_ICODE (ic) || !next || ic->generated || next->generated ||
+          !c51SingleUnsigned (IC_RESULT (ic), 4) || OP_SYMBOL (IC_RESULT (ic))->remat)
+        continue;
+      if (next->op != SEND &&
+          ((next->op != '|' && next->op != '+') || !isOperandLiteral (IC_RIGHT (next))))
+        continue;
+
+      right = IC_RIGHT (ic);
+      result = IC_RESULT (ic);
+      if (!IS_ITEMP (right) || !OP_SYMBOL (right)->remat ||
+          (!c51XdataAddressCast (ic, operandType (right), operandType (result), true) &&
+           !c51PackedAddress (ic, true)))
+        continue;
+
+      /* genSend requests an immediate for a rematerializable spill. */
+      sym = OP_SYMBOL (result);
+      sym->remat = sym->isspilt = 1;
+      sym->rematiCode = ic;
+      if (next->op != SEND)
+        OP_SYMBOL (IC_RESULT (next))->isspilt = 1;
+    }
 }
 
 /*-----------------------------------------------------------------*/
@@ -3354,7 +3396,7 @@ packRegisters (eBBlock ** ebpp, int blockno)
           sym_link *from_type = operandType (IC_RIGHT (ic));
           if ((IS_PTR (to_type) && IS_PTR (from_type))
               || (options.keil_xdata_addresses &&
-                  (c51XdataAddressCast (ic, from_type, to_type) || c51PackedAddress (ic))))
+                  (c51XdataAddressCast (ic, from_type, to_type, false) || c51PackedAddress (ic, false))))
             {
               OP_SYMBOL (IC_RESULT (ic))->remat = 1;
               OP_SYMBOL (IC_RESULT (ic))->rematiCode = ic;
@@ -3754,6 +3796,8 @@ mcs51_assignRegisters (ebbIndex * ebbi)
   /* now get back the chain */
   ic = iCodeLabelOptimize (iCodeFromeBBlock (ebbs, count));
 
+  if (options.keil_xdata_addresses)
+    c51PackAddressArguments (ic);
   gen51Code (ic);
 
   /* free up any _G.stackSpil locations allocated */
