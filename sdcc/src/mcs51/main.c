@@ -57,6 +57,7 @@ static OPTION _mcs51_options[] =
     { 0, "--keil-stable-stack", &options.keil_stable_stack, "use allocation order for internal stack slots" },
     { 0, "--keil-xdata-addresses", &options.keil_xdata_addresses, "keep symbolic XDATA addresses in unsigned words and packed 32-bit values" },
     { 0, "--keil-iram-addresses", &options.keil_iram_addresses, "keep symbolic DATA and IDATA addresses in unsigned integers" },
+    { 0, "--keil-volatile-members", &options.keil_volatile_members, "preserve reads of members of volatile structs and unions" },
     { 0, "--keil-code-addresses", &options.keil_code_addresses, "keep symbolic CODE object addresses in unsigned words and packed 32-bit values" },
     { 0, "--keil-overlays", &options.keil_overlays, "allocate DATA, IDATA and XDATA locals with the link-time call graph" },
     { 0, "--function-sections", &options.function_sections, "emit a separate relocatable CODE area for each function" },
@@ -266,6 +267,8 @@ _mcs51_finaliseOptions (void)
     addSet (&preArgvSet, Safe_strdup ("-D__SDCC_KEIL_XDATA_ADDRESSES=1"));
   if (options.keil_iram_addresses)
     addSet (&preArgvSet, Safe_strdup ("-D__SDCC_KEIL_IRAM_ADDRESSES=1"));
+  if (options.keil_volatile_members)
+    addSet (&preArgvSet, Safe_strdup ("-D__SDCC_KEIL_VOLATILE_MEMBERS=1"));
   if (options.keil_code_addresses)
     addSet (&preArgvSet, Safe_strdup ("-D__SDCC_KEIL_CODE_ADDRESSES=1"));
 

@@ -9,7 +9,7 @@ Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com
 | Preserve the reference compiler | Compare unmodified-mode object bytes with stock r13081 | Implemented for the two test units with and without automatic stack allocation |
 | Move generic pointer encoding into SDCC | Ordinary address expressions, C51 storage, constants, runtime access and comparison | Implemented with `--keil-generic-pointers` |
 | Support C51 multi-byte fields | Verify both directions against expected memory bytes, including function pointers | Implemented with `--keil-data` |
-| Preserve volatile observations | Check reads and writes independently with simulator event breakpoints | Implemented for snapshots, aliased destinations, word fields and pointer reloads |
+| Preserve volatile observations | Check reads and writes independently with simulator event breakpoints | Implemented for snapshots, aliased destinations, word fields, pointer reloads and [volatile aggregate members](#reading-members-of-volatile-objects) |
 | Bind register arguments, results and individual calls | Enter compiled functions directly from the simulator and check cross-unit calls in all four register banks | Implemented for the register subset below |
 | Carry a zero indicator alongside a register value | Observe the active pair, carry, flags and byte order | Implemented with `__keil __carry_zero` |
 | Generate calls to C51 pointer primitives | Check slot transfers, live pointers and ordered post-add | Implemented with `--keil-helpers` |
@@ -1107,6 +1107,44 @@ In `--keil-data`, the simulator observes the following XDATA transactions. The a
 | Assign the specific pointer | 4806 and 4807 | 42 ff |
 
 This policy applies to compiler-generated multi-byte volatile scalar samples and assignments in the selected high-first layout. Generic pointers follow that layout in both modes. The pointer-only option keeps ordinary SDCC behavior for other scalar types. Bitfields, peripheral SFRs, library calls and the optional slot post-update below have separate access rules. A multi-byte access can still be interrupted.
+
+### Reading members of volatile objects
+
+Use `--keil-volatile-members` on the MCS-51 translation unit that reads the member. The flag defines `__SDCC_KEIL_VOLATILE_MEMBERS=1` and works independently of pointer encoding, byte order and the calling convention. It changes which memory accesses are emitted. It leaves the object layout and ABI alone.
+
+```c
+#include <stdint.h>
+
+struct header { uint8_t prefix[7], flags; };
+struct timer { uint8_t action, handle; };
+static volatile __data __at(0x3f) struct header received;
+static volatile __xdata __at(0x3ecd) struct timer pending;
+
+void sample(void)
+{
+    uint8_t byte = received.flags;
+    (void)byte;
+    (void)pending.handle;
+}
+```
+
+With `-mmcs51 --model-large --stack-auto --opt-code-size --keil-volatile-members` the two statements that sample memory generate these instructions. The local byte needs no storage.
+
+```asm
+_sample:
+    mov  a,(_received + 0x0007)   ; e5 46
+    mov  dptr,#(_pending + 0x0001) ; 90 3e ce
+    movx a,@dptr                  ; e0
+    ret                           ; 22
+```
+
+The first read samples DATA 46h. The second samples XDATA 3eceh. Both results can be discarded. Without this option, the reference-compatible build of this example emits just `ret`. Enabling the option can grow code or restore reads of a device register, so check the access trace as well as the final values.
+
+For `object.member` and `p->member`, a volatile struct or union qualifies the selected member. This applies through nested aggregates and array elements. With `volatile struct header *p`, each evaluation of `p->flags` samples the byte. With `struct header *volatile p`, volatility belongs to the pointer. Similarly, an array of pointers inside a volatile struct has volatile pointer slots. The pointed-to bytes keep their declared qualifiers. Computing `&received.flags` alone never samples the byte.
+
+SDCC already treats fixed-address objects and overlapping union fields as volatile internally. This option can therefore also change code for an `__at` object or a nested union field without an explicit qualifier. For a pointer in a union, the compiler applies its aliasing precaution to the pointer slot itself. Reading through that slot with a discarded result still samples a volatile target.
+
+The [member tests](sdcc/support/keil/members.c) check read and write breakpoints in DATA, IDATA and XDATA, including repeated evaluations, a discarded pointer, an explicit qualifying cast and a compound assignment. Narrowing a volatile word to a byte still samples both bytes in address order. Volatile access does not make the word atomic.
 
 ### Returning a volatile DATA field
 

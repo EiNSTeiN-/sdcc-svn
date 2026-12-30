@@ -292,6 +292,7 @@ struct options
     int keil_xdata_addresses;    /* MCS51 - reuse symbolic XDATA addresses as 16-bit words */
     int keil_iram_addresses;     /* MCS51 - keep symbolic DATA and IDATA addresses in unsigned integers */
     int keil_code_addresses;     /* MCS51 - keep symbolic CODE object addresses in integers */
+    int keil_volatile_members;   /* MCS51 - inherit volatile on struct and union members */
     int keil_overlays;           /* MCS51 - let sdld allocate automatic storage */
     int function_sections;       /* MCS51 - one relocatable CODE area per function */
     int stack_size;             /* MCS51/DS390 - Tells the linker to allocate this space for stack */

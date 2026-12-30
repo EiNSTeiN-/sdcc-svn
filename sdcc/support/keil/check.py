@@ -90,6 +90,34 @@ def compile_objects(cwd, cc, flags, files=("access", "objects")):
     return symbols(cwd)
 
 
+def check_volatile_members(cwd, cc, simulator, flags):
+    """Check the access trace, including dead results and a narrowed word."""
+    addr = compile_objects(cwd, cc, [*flags, "--keil-volatile-members"], ("members",))
+    start, stop = addr["begin_members"], addr["end_members"]
+    check_events(cwd, simulator, start, stop, [("read", 0x46), ("read", 0x98)],
+                 {0x45, 0x47, 0x97, 0x99}, space="iram")
+    expected = [
+        ("read", 0x44ff), ("read", 0x44ff), ("read", 0x4501),
+        ("read", 0x4502), ("read", 0x4503), ("write", 0x4600),
+        ("read", 0x4506), ("read", 0x4507),
+        ("read", 0x4506), ("read", 0x4507), ("read", 0x4597),
+        ("read", 0x4592), ("read", 0x4593),
+        ("read", 0x4590), ("read", 0x4591), ("read", addr["plain"] + 4),
+        ("read", 0x450f), ("write", 0x4601), ("write", 0x4602),
+        ("read", addr["plain"] + 7),
+        ("write", 0x4500), ("read", 0x4500), ("write", 0x4500),
+    ]
+    guards = set(range(0x44f8, 0x4518)) | set(range(0x4590, 0x4598))
+    guards.update(range(addr["plain"], addr["plain"] + 8))
+    check_events(cwd, simulator, start, stop, expected, guards)
+    output = simulate(cwd, simulator, [f"break {stop}", "step 50000",
+                                       "dump /h xram 0x4500 0x4500 1", "dump /h xram 0x4600 0x4602 3"])
+    order = "big" if "--keil-data" in flags else "little"
+    expect(dump(output, 0x4500, 1), bytes([0x87]), "volatile compound assignment")
+    expect(dump(output, 0x4600, 3), bytes([0xbe]) + (0x4510).to_bytes(2, order),
+           "narrowed member and address of nested array element")
+
+
 def check_objects(cwd, cc, simulator, flags, mode):
     addr = compile_objects(cwd, cc, [*flags, mode])
     order = "big" if mode == "--keil-data" else "little"
@@ -633,6 +661,7 @@ def main():
                     if mode == MODES[0] and peep:
                         check_ordinary(cwd, args.cc, args.sim, flags)
                     if mode == MODES[0]:
+                        check_volatile_members(cwd, args.cc, args.sim, flags)
                         check_iram_addresses(cwd, args.cc, args.sim, flags)
                         check_code_addresses(cwd, args.cc, args.sim, flags)
                         check_xdata_addresses(cwd, args.cc, args.sim, flags)
@@ -649,6 +678,7 @@ def main():
                     check_code_addresses(cwd, args.cc, args.sim, [*flags, mode])
                     check_xdata_addresses(cwd, args.cc, args.sim, [*flags, mode])
                     check_placed_xdata(cwd, args.cc, args.sim, [*flags, mode])
+                    check_volatile_members(cwd, args.cc, args.sim, [*flags, mode])
                     check_objects(cwd, args.cc, args.sim, flags, mode)
                     check_initializers(cwd, args.cc, args.sim, flags, mode)
                     check_literal_pointers(cwd, args.cc, args.sim, flags, mode)

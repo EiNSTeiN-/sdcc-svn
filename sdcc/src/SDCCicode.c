@@ -2622,8 +2622,8 @@ geniCodeArray (operand * left, operand * right, int lvl)
 /*-----------------------------------------------------------------*/
 /* geniCodeStruct - generates intermediate code for structures     */
 /*-----------------------------------------------------------------*/
-operand *
-geniCodeStruct (operand * left, operand * right, bool islval)
+static operand *
+geniCodeStruct (operand * left, operand * right, ast *tree)
 {
   iCode *ic;
   sym_link *type = operandType (left);
@@ -2638,7 +2638,10 @@ geniCodeStruct (operand * left, operand * right, bool islval)
   /* add the offset */
   ic = newiCode ('+', left, operandFromLit (element->offset));
 
-  IC_RESULT (ic) = newiTempOperand (element->type, 0);
+  /* Use the qualified member from structElemType. An address-preserving
+     cast on the aggregate pointer can disappear before this point. */
+  IC_RESULT (ic) = newiTempOperand (options.keil_volatile_members && IS_VOLATILE (tree->ftype)
+                                   ? tree->ftype : element->type, 0);
 
   /* preserve the storage & output class of the struct */
   /* as well as the volatile attribute */
@@ -2657,14 +2660,13 @@ geniCodeStruct (operand * left, operand * right, bool islval)
   else
     {
       SPEC_CONST (retype) |= SPEC_CONST (etype);
-      /*Do not preserve volatile */
       SPEC_RESTRICT (retype) |= SPEC_RESTRICT (etype);
     }
 
   IC_RESULT (ic)->isaddr = (!IS_AGGREGATE (element->type));
 
   ADDTOCHAIN (ic);
-  return (islval ? IC_RESULT (ic) : geniCodeRValue (IC_RESULT (ic), TRUE));
+  return (tree->lvalue ? IC_RESULT (ic) : geniCodeRValue (IC_RESULT (ic), TRUE));
 }
 
 /*-----------------------------------------------------------------*/
@@ -4419,7 +4421,7 @@ ast2iCode (ast * tree, int lvl)
       else
         left = geniCodeRValue (left, FALSE);
 
-      return geniCodeStruct (left, right, tree->lvalue);
+      return geniCodeStruct (left, right, tree);
 
     case PTR_OP:               /* structure pointer dereference */
       {
@@ -4430,7 +4432,7 @@ ast2iCode (ast * tree, int lvl)
         setOClass (pType, getSpec (operandType (left)));
       }
 
-      return geniCodeStruct (left, right, tree->lvalue);
+      return geniCodeStruct (left, right, tree);
 
     case INC_OP:               /* increment operator */
       if (left)

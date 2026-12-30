@@ -1600,6 +1600,19 @@ funcInChain (sym_link * lnk)
   return 0;
 }
 
+/* Qualify the storage of the member. For an array of pointers this
+   means the pointer cells, leaving the pointed-to type alone. */
+static void
+markVolatileMember (sym_link *type)
+{
+  while (IS_ARRAY (type))
+    type = type->next;
+  if (IS_SPEC (type))
+    SPEC_VOLATILE (type) = 1;
+  else
+    DCL_PTR_VOLATILE (type) = 1;
+}
+
 /*------------------------------------------------------------------*/
 /* structElemType - returns the type info of a struct member        */
 /*------------------------------------------------------------------*/
@@ -1630,6 +1643,9 @@ structElemType (sym_link * stype, value * id)
                 SPEC_CONST (t) |= SPEC_CONST (stype);
               else
                 DCL_PTR_CONST (t) |= SPEC_CONST (stype);
+              /* C 6.5.2.3. Qualify only this expression's copy. */
+              if (options.keil_volatile_members && SPEC_VOLATILE (petype))
+                markVolatileMember (t);
               return type;
             }
           fields = fields->next;
@@ -1687,8 +1703,12 @@ compStructSize (int su, structdef * sdef)
         {
           sum = 0;
           bitOffset = 0;
+          /* SDCC marks overlapping union storage volatile for aliasing. */
+          if (options.keil_volatile_members)
+            markVolatileMember (loop->type);
+          else
+            SPEC_VOLATILE (loop->etype) = 1;
         }
-      SPEC_VOLATILE (loop->etype) |= (su == UNION ? 1 : 0);
 
       /* if this is a bit field  */
       if (loop->bitVar)
