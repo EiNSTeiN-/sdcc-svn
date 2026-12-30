@@ -637,9 +637,9 @@ def main():
                           check_groups, check_combined, check_slot_byte, check_queue, check_forward,
                           check_sampled, check_fields, check_shift, check_pass, check_polled, check_indexed,
                           check_constants, check_byte_result, check_preserved, check_reduction,
-                          check_active_branches, check_initializers, check_initializer_errors,
-                          check_literal_pointers, check_code_addresses, check_xdata_addresses,
-                          check_placed_xdata, check_iram_addresses)
+                          check_active_branches, check_active_integers, check_initializers,
+                          check_initializer_errors, check_literal_pointers, check_code_addresses,
+                          check_xdata_addresses, check_placed_xdata, check_iram_addresses)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="sdcc")
     parser.add_argument("--sim", default="s51")
@@ -661,6 +661,7 @@ def main():
                     if mode == MODES[0] and peep:
                         check_ordinary(cwd, args.cc, args.sim, flags)
                     if mode == MODES[0]:
+                        check_active_integers(cwd, args.cc, args.sim, flags)
                         check_volatile_members(cwd, args.cc, args.sim, flags)
                         check_iram_addresses(cwd, args.cc, args.sim, flags)
                         check_code_addresses(cwd, args.cc, args.sim, flags)

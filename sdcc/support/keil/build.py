@@ -71,6 +71,8 @@ def main():
         run(*make, "-C", "device/lib", "keil-mcs51", "KEIL_MODELS=" + " ".join(MODELS))
         for model in MODELS:
             shutil.copytree(stock / "share/sdcc/lib" / model, share / "lib" / model)
+            shutil.copy2(build / "device/lib/build" / ("keil-active-" + model) / "libint.lib",
+                         share / "lib" / model / "libint-active.lib")
             for flavor in ("keil-", "keil-gp-"):
                 name = flavor + model
                 shutil.copytree(build / "device/lib/build" / name, share / "lib" / name)

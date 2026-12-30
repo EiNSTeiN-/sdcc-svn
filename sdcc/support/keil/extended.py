@@ -1119,6 +1119,38 @@ const unsigned long __code bad[] = { (unsigned long)ptr };
         raise AssertionError(msg)
 
 
+def check_active_integers(cwd, cc, sim, flags):
+    """An ordinary C caller can enter the five word helpers with any PSW bank."""
+    base = [*flags, "--data-loc", "0x30"]
+    stop = 0x7cfe
+    cases = [("remainder", 30, 10, 0), ("quotient", 52629, 263, 200),
+             ("remainder", 52629, 263, 29), ("product", 0xb3cd, 0x2103, 0xb3cd * 0x2103),
+             ("signed_quotient", -12345, -263, 46), ("signed_remainder", -12345, 263, -247)]
+    for mode in ([], ["--keil-generic-pointers"], ["--keil-data"]):
+        opts = [*base, *mode, "--keil-active-bank"]
+        addr = compile_objects(cwd, cc, opts, ("bank_arithmetic",))
+        library = "libint" if mode else "libint-active"
+        expect(re.findall(r"^-l (libint\S*)$", (cwd / "app.lk").read_text(), re.M),
+               [library], "selected integer library")
+        order = "big" if "--keil-data" in mode else "little"
+        for name, n, factor, expected in cases:
+            first, second = (factor & 0xffff).to_bytes(2, order)
+            for bank in range(4):
+                initial, setup = registers(bank, stop, {})
+                # Entering directly skips startup's PDATA page selection in medium.
+                setup += ["set mem sfr 0xa0 0", f"set mem sfr 0x82 {n & 255} {(n >> 8) & 255}",
+                          f"set mem xram 0x47fe {first} {second}"]
+                out, _ = execute(cwd, sim, setup, addr[name], stop, bank, initial)
+                expect(int.from_bytes(dump(out, 128, 4)[2:], "little"), expected & 0xffff,
+                       f"{name}({n}, {factor}) in bank {bank} with {opts}")
+    # The helper switch implies the C51 pointer layout even without a
+    # separate --keil-generic-pointers flag.
+    for extra in ([], ["--keil-active-bank", "--keil-helpers"]):
+        compile_objects(cwd, cc, [*base, *extra], ("bank_arithmetic",))
+        expect(re.findall(r"^-l (libint\S*)$", (cwd / "app.lk").read_text(), re.M),
+               ["libint"], f"unchanged integer library with {extra}")
+
+
 def check_active_branches(cwd, cc, sim):
     """Measure branches across register saves and execute both sides of the range limit."""
     base = ["-mmcs51", "--model-large", "--stack-auto", "--std-sdcc11", "--opt-code-size",

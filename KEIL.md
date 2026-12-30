@@ -1498,7 +1498,27 @@ C promotes the operands of `x % choices` to `int`. Since `x` is an unsigned byte
 
 `--keil-active-bank` selects bank-relative register accesses for ordinary MCS-51 functions while retaining SDCC argument and return locations. For example, a function declared `unsigned int plain(unsigned int x)` still receives and returns its word in DPTR. A save of active R5 can use `XCH A,R5`, `PUSH ACC`, `XCH A,R5`. A fixed cell such as `__data __at(5) volatile uint8_t saved;` still names DATA05. This option alone leaves pointer encoding and byte order unchanged.
 
-Both C51 library variants build the 16-bit integer helpers in `libint.lib` with this option. A named entry that needs signed division, a word remainder or a word product can call these ordinary SDCC routines in any of the four PSW banks. Link the matching model, stack convention and data mode. For example, compile a helper translation unit with `sdcc -mmcs51 --model-large --stack-auto --keil-data --keil-active-bank -c helper.c` and use the same model, stack and data flags at the call site and link.
+Pass `--keil-active-bank` at both compilation and link time. The driver selects 16-bit integer helpers that can run in any of the four PSW banks. The [arithmetic fixture](sdcc/support/keil/bank_arithmetic.c) tests unsigned and signed division and remainder, plus multiplication.
+
+```c
+volatile __xdata __at(0x47fe) unsigned int factor;
+
+unsigned int remainder(unsigned int n) __nonbanked
+{
+    return n % factor;
+}
+```
+
+With `-mmcs51 --model-large --stack-auto --opt-code-size --keil-active-bank`, the caller saves `n` from DPTR in R6 and R7, reads both bytes of `factor` with MOVX and pushes them from the active R4 and R5 via ACC. It restores DPTR, executes `LCALL __moduint`, removes the two argument bytes and returns the remainder in DPTR. With `n = 30` and `factor = 10`, all four banks return zero and leave inactive registers intact. Here `__nonbanked` requests a direct CODE return even in the huge model. The PSW register bank is independent of the CODE bank.
+
+| Link options for large stack-auto | Selected integer archive under `share/sdcc/lib` |
+| --- | --- |
+| Default | `large-stack-auto/libint.lib` |
+| `--keil-active-bank` | `large-stack-auto/libint-active.lib` |
+| `--keil-generic-pointers` or `--keil-helpers`, with or without `--keil-active-bank` | `keil-gp-large-stack-auto/libint.lib` |
+| `--keil-data`, with or without `--keil-active-bank` | `keil-large-stack-auto/libint.lib` |
+
+For a direct `sdld` link, select the archive in the matching model directory explicitly. For example, ordinary SDCC layout with `--keil-active-bank` uses `-l libint-active.lib` alongside the stock startup and pointer routines. Both C51 layouts already build their own `libint.lib` with bank-relative register accesses. This selection covers the 16-bit integer helpers. Wider arithmetic, floating point and other library calls need separate checks before use from a nonzero bank.
 
 The option covers generated register accesses in the selected unit. A callee compiled separately needs the same treatment if it assumes a fixed register bank. Explicit bank selection, interrupt handlers, naked bodies, inline assembly, bank-switching services and fixed DATA references retain their own contracts. Reserve the occupied register banks when placing ordinary DATA. For example, an 8052 test using all four banks can link with `--data-loc 0x30` and a separate stack. Check the map for `_bp` when using a frame pointer. A placement at `0x08` aliases R0 in bank one. This does not protect the active bank from clobbers permitted by the calling convention or make static parameter blocks reentrant.
 

@@ -262,6 +262,14 @@ _mcs51_finaliseOptions (void)
       port->gp_tags.tag_code = 0xff;
       addSet (&preArgvSet, Safe_strdup ("-D__SDCC_KEIL_GENERIC_POINTERS=1"));
     }
+  else if (options.keil_active_bank)
+    {
+      /* The C51 model directories already have bank-relative integer
+         helpers. Keep SDCC's pointer layout and other stock libraries. */
+      static const char *const active_libs[] =
+        { "mcs51", STD_LIB, STD_INT_LIB "-active", STD_LONG_LIB, STD_FP_LIB, NULL };
+      port->linker.libs = active_libs;
+    }
 
   if (options.keil_xdata_addresses)
     addSet (&preArgvSet, Safe_strdup ("-D__SDCC_KEIL_XDATA_ADDRESSES=1"));

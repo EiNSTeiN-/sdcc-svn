@@ -295,6 +295,14 @@ objects:
 	$(MAKE) $(LIB_FILES)
 	$(MAKE) clean_intermediate
 
+# With SDCC's pointer layout only the integer archive needs replacing.
+# Leave the stock dispatcher and startup objects in the ordinary model.
+.PHONY: keil-active-int
+keil-active-int:
+	$(MAKE) build-dir
+	$(MAKE) $(PORTDIR)/libint.lib
+	$(MAKE) clean_intermediate
+
 # Deliberately opt in. Keep the stock and C51 objects in disjoint trees.
 KEIL_MODELS ?= small medium large huge small-stack-auto large-stack-auto
 .PHONY: keil-mcs51
@@ -302,6 +310,7 @@ keil-mcs51:
 	@set -e; for model in $(KEIL_MODELS); do \
 	  flags="--model-$${model%-stack-auto}"; \
 	  case $$model in *-stack-auto) flags="$$flags --stack-auto";; esac; \
+	  $(MAKE) MODELFLAGS="$$flags" PORT=keil-active-$$model keil-active-int; \
 	  $(MAKE) MODELFLAGS="--keil-generic-pointers $$flags" PORT=keil-gp-$$model objects; \
 	  $(MAKE) MODELFLAGS="--keil-data $$flags" PORT=keil-$$model objects; \
 	done
