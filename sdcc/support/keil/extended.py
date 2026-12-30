@@ -1767,6 +1767,14 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
                 for name, tail in (("packet_source", b"\x22"), ("send_source", jump)):
                     expect(bytes(code[addr[name] + i] for i in range(len(prefix + tail))), prefix + tail,
                            name + " uses the same DPTR, B and A for a packed argument and return")
+        if "--model-small" in flags and "--stack-auto" in flags:
+            # The first argument is still in DPTR from the nested call.
+            source = 0x81230000 | (base + 7)
+            pushes = b"".join(bytes([0x74, part, 0xc0, 0xe0]) for part in source.to_bytes(4, order))
+            before = b"\x12" + addr["reserve_slot"].to_bytes(2, "big")
+            after = b"\x12" + addr["publish_slot"].to_bytes(2, "big")
+            body = bytes(code[i] for i in range(addr["send_flagged"], addr["store_sources"]))
+            expect(body[:22], before + pushes + after, "retain DPTR across the four immediate pushes")
         startup = addr["startup_packets"]
         out = simulate(cwd, sim, [f"break {addr['stop']}", "step 50000",
                                   f"dump /h xram {startup} {startup + 7} 8",

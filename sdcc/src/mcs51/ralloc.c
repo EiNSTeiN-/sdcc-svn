@@ -3212,9 +3212,17 @@ c51PushAfterCall (iCode *def)
         return false;
       ic = ic->next;
     }
-  return ic && !ic->generated && ic->op == SEND && ic->argreg == 1 &&
-    !IS_OP_RUONLY (IC_LEFT (ic)) && !IS_OP_ACCUSE (IC_LEFT (ic)) &&
-    ic->next && !ic->next->generated && ic->next->op == CALL && !FUNC_ISKEIL (operandType (IC_LEFT (ic->next)));
+  if (!ic || ic->generated || ic->op != SEND || ic->argreg != 1 || IS_OP_ACCUSE (IC_LEFT (ic)) ||
+      !ic->next || ic->next->generated || ic->next->op != CALL || FUNC_ISKEIL (operandType (IC_LEFT (ic->next))))
+    return false;
+
+  /* A nested call can leave its two-byte result in DPTR for SEND.
+     The single immediate push uses only A. A wider return can use A
+     itself, so keep other return-register uses on the usual path. */
+  if (IS_OP_RUONLY (IC_LEFT (ic)))
+    return operandSize (IC_LEFT (ic)) == 2 && push->next == ic && push->prev && push->prev->op == CALL &&
+      IC_RESULT (push->prev) && isOperandEqual (IC_RESULT (push->prev), IC_LEFT (ic));
+  return true;
 }
 
 /* Keep the address symbolic until its single use. A direct call can

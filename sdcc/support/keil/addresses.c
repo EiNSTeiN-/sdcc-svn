@@ -167,9 +167,7 @@ void send_reserved(void)
 
 void send_flagged(void)
 {
-    uint32_t source = 0x81230000UL | (uint16_t)&queue[1].packet.low;
-    uint16_t slot = reserve_slot();
-    publish_slot(slot, source);
+    publish_slot(reserve_slot(), 0x81230000UL | (uint16_t)&queue[1].packet.low);
 }
 
 void store_sources(uint32_t __idata *p)

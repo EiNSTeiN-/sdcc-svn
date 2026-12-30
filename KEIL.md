@@ -547,6 +547,32 @@ With `queue` at `0x42fc`, the pushes carry `01 43 01 00`. Substituting `--keil-d
 
 SDCC chooses the registers first, then omits the constant address from the registers saved across `reserve_slot`. This applies to a single use on the internal stack of a direct call within the same basic block. Calls, volatile accesses and other arguments retain their order. Indirect calls, inline assembly and calls using the Keil register convention between the definition and push prevent this optimization.
 
+The small model can pass a nested call's word result straight through DPTR. The second [caller](sdcc/support/keil/addresses.c) supplies its own upper word.
+
+```c
+void send_flagged(void)
+{
+    publish_slot(reserve_slot(), 0x81230000UL | (uint16_t)&queue[1].packet.low);
+}
+```
+
+With `-mmcs51 --model-small --stack-auto --fomit-frame-pointer --std-sdcc11 --opt-code-size --keil-xdata-addresses --keil-generic-pointers`, the two calls are separated by four immediate loads and pushes through A.
+
+```asm
+lcall _reserve_slot
+mov   a,#(_queue + 0x0007)
+push  acc
+mov   a,#((_queue + 0x0007) >> 8)
+push  acc
+mov   a,#0x23
+push  acc
+mov   a,#0x81
+push  acc
+lcall _publish_slot
+```
+
+At base `0x42fc` the source bytes are `03 43 23 81`. The complete function uses 29 bytes including stack cleanup and return. Forwarding the word this way requires a single intervening packed argument. A return value that also occupies A requires separate handling.
+
 #### Passing a placed XDATA address on the stack
 
 When a symbol has a fixed hardware or firmware address, put its placement in a [shared declaration](sdcc/support/keil/placed.h). Include the header in the [owner](sdcc/support/keil/placed_owner.c) as well as the [caller](sdcc/support/keil/placed.c).
