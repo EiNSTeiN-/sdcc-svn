@@ -637,7 +637,7 @@ def main():
                           check_groups, check_combined, check_slot_byte, check_queue, check_forward,
                           check_sampled, check_fields, check_shift, check_pass, check_polled, check_indexed,
                           check_constants, check_byte_result, check_preserved, check_reduction,
-                          check_active_branches, check_active_integers, check_initializers,
+                          check_active_branches, check_active_integers, check_initializers, check_wrapped_initializers,
                           check_initializer_errors, check_literal_pointers, check_code_addresses,
                           check_xdata_addresses, check_placed_xdata, check_iram_addresses)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -668,6 +668,7 @@ def main():
                         check_xdata_addresses(cwd, args.cc, args.sim, flags)
                         check_placed_xdata(cwd, args.cc, args.sim, flags)
                         check_initializers(cwd, args.cc, args.sim, flags)
+                        check_wrapped_initializers(cwd, args.cc, args.sim, flags)
                         check_literal_pointers(cwd, args.cc, args.sim, flags)
                         check_stack_arguments(cwd, args.cc, args.sim, flags)
                         check_pointer_stores(cwd, args.cc, args.sim, flags)
@@ -682,6 +683,7 @@ def main():
                     check_volatile_members(cwd, args.cc, args.sim, [*flags, mode])
                     check_objects(cwd, args.cc, args.sim, flags, mode)
                     check_initializers(cwd, args.cc, args.sim, flags, mode)
+                    check_wrapped_initializers(cwd, args.cc, args.sim, flags, mode)
                     check_literal_pointers(cwd, args.cc, args.sim, flags, mode)
                     check_constants(cwd, args.cc, args.sim, flags, mode)
                     check_runtime(cwd, args.cc, args.sim, flags, mode)

@@ -413,11 +413,10 @@ copyDesignation (designation * src)
 }
 
 /*------------------------------------------------------------------*/
-/* moveNestedInit - rewrites an initList node with a nested         */
-/*                  designator to remove one level of nesting.      */
+/* Append an initializer with the designator relative to its child. */
 /*------------------------------------------------------------------*/
-static
-void moveNestedInit(initList *deepParent, initList *src)
+static void
+appendNestedInit (initList *deepParent, initList *src, designation *remaining)
 {
   initList *dst = NULL, **eol;
 
@@ -433,7 +432,7 @@ void moveNestedInit(initList *deepParent, initList *src)
     }
   dst->filename = src->filename;
   dst->lineno = src->lineno;
-  dst->designation = src->designation->next;
+  dst->designation = remaining;
 
   /* add dst to end of deepParent */
   if (deepParent->type != INIT_DEEP)
@@ -445,6 +444,65 @@ void moveNestedInit(initList *deepParent, initList *src)
   for (eol = &(deepParent->init.deep); *eol ; )
     eol = &((*eol)->next);
   *eol = dst;
+}
+
+static sym_link *anonymousStructForField (const structdef *, const symbol *);
+
+/* The field list saved for initialization still has anonymous members.
+   The child type already has the promoted names used in designators. */
+static symbol *
+promotedField (symbol *field, const char *name)
+{
+  symbol *part;
+  if (*field->name || !IS_STRUCT (field->type))
+    return NULL;
+  for (part = SPEC_STRUCT (field->type)->fields; part; part = part->next)
+    if ((!name || !strcmp (part->name, name)) &&
+        !(IS_BITFIELD (part->type) && SPEC_BUNNAMED (part->etype)))
+      return part;
+  return NULL;
+}
+
+/* A positional initializer following .high continues with .low in the
+   same anonymous structure, then resumes in the enclosing structure.
+   It never falls through to a different alternative of the union. */
+static symbol *
+nextPromotedField (symbol *field, symbol *part)
+{
+  const structdef *def = SPEC_STRUCT (field->type);
+  symbol *p;
+
+  if (def->type == UNION)
+    {
+      sym_link *member = anonymousStructForField (def, part);
+      if (!member)
+        return NULL;
+      def = SPEC_STRUCT (member);
+    }
+
+  /* An anonymous structure can itself contain an anonymous union.
+     Advance inside that group before considering the next sibling. */
+  if (def->initStruct)
+    def = def->initStruct;
+  for (p = def->fields; p; p = p->next)
+    {
+      symbol *child;
+      if (!strcmp (p->name, part->name))
+        break;
+      if ((child = promotedField (p, part->name)))
+        {
+          symbol *next = nextPromotedField (p, child);
+          if (next)
+            return next;
+          break;
+        }
+    }
+  if (!p)
+    return NULL;
+  do
+    p = p->next;
+  while (p && IS_BITFIELD (p->type) && SPEC_BUNNAMED (p->etype));
+  return p && !*p->name && IS_STRUCT (p->type) ? promotedField (p, NULL) : p;
 }
 
 /*-----------------------------------------------------------------*/
@@ -461,7 +519,7 @@ findStructField (symbol *fields, symbol *target)
       if (IS_BITFIELD (fields->type) && SPEC_BUNNAMED (fields->etype))
         continue;
       /* is this it? */
-      if (strcmp(fields->name, target->name) == 0)
+      if (strcmp(fields->name, target->name) == 0 || promotedField (fields, target->name))
         return i;
       i++;
     }
@@ -478,8 +536,9 @@ findStructField (symbol *fields, symbol *target)
 initList *reorderIlist (sym_link * type, initList * ilist)
 {
   initList *iloop, *nlist, **nlistArray;
-  symbol *sflds;
+  symbol *sflds, **members = NULL, *part = NULL;
   int size=0, idx;
+  bool anonymous = false;
 
   if (!IS_AGGREGATE (type))
     /* uninteresting: no designated initializers */
@@ -524,7 +583,17 @@ initList *reorderIlist (sym_link * type, initList * ilist)
           /* skip past unnamed bitfields */
           if (IS_BITFIELD (sflds->type) && SPEC_BUNNAMED (sflds->etype))
             continue;
+          if (!*sflds->name && IS_STRUCT (sflds->type))
+            anonymous = true;
           size++;
+        }
+      if (anonymous)
+        {
+          members = Safe_calloc (size, sizeof (*members));
+          idx = 0;
+          for (sflds = SPEC_STRUCT (type)->fields; sflds; sflds = sflds->next)
+            if (!(IS_BITFIELD (sflds->type) && SPEC_BUNNAMED (sflds->etype)))
+              members[idx++] = sflds;
         }
     }
   nlistArray = Safe_calloc ( size, sizeof(initList *) );
@@ -557,15 +626,37 @@ initList *reorderIlist (sym_link * type, initList * ilist)
               assert (0);
             }
 
-          if (iloop->designation->next)
+          part = NULL;
+        }
+
+      /* Group promoted fields as one union initializer. Preserve the
+         inner designator, including any further nested field names.
+         Explicit braces around the entire union already do this. */
+      if (members && idx >= 0 && idx < size && iloop->type != INIT_HOLE &&
+          (part || iloop->designation || iloop->type != INIT_DEEP))
+        {
+          if (!part && (!iloop->designation || iloop->designation->type == DESIGNATOR_STRUCT))
+            part = promotedField (members[idx], iloop->designation ?
+                                  iloop->designation->designator.tag->name : NULL);
+          if (part)
             {
-              if (idx >= size)
-                continue;
-              if (nlistArray[idx] == NULL)
-                nlistArray[idx] = newiList(INIT_DEEP, NULL);
-              moveNestedInit(nlistArray[idx], iloop);
+              if (!nlistArray[idx])
+                nlistArray[idx] = newiList (INIT_DEEP, NULL);
+              appendNestedInit (nlistArray[idx], iloop, iloop->designation);
+              part = nextPromotedField (members[idx], part);
+              if (part)
+                idx--; /* keep this slot for the next promoted field */
               continue;
             }
+        }
+      if (iloop->designation && iloop->designation->next)
+        {
+          if (idx >= size)
+            continue;
+          if (!nlistArray[idx])
+            nlistArray[idx] = newiList (INIT_DEEP, NULL);
+          appendNestedInit (nlistArray[idx], iloop, iloop->designation->next);
+          continue;
         }
 
       /* overwrite any existing entry with iloop */
@@ -654,6 +745,19 @@ anonymousStructForField (const structdef *def, const symbol *field)
   return NULL;
 }
 
+/* Keep the access type intact. Only the initializer walk sees the
+   original union boundaries, including members before and after them. */
+static sym_link *
+initializerStruct (sym_link *type)
+{
+  if (SPEC_STRUCT (type)->initStruct)
+    {
+      type = copyLinkChain (type);
+      SPEC_STRUCT (type) = SPEC_STRUCT (type)->initStruct;
+    }
+  return type;
+}
+
 /* Order promoted fields together for both static and automatic
    initialization. Leave other union members to the ordinary union code. */
 sym_link *
@@ -663,9 +767,23 @@ anonymousStructInitializer (sym_link *type, initList **list)
   symbol *field;
   sym_link *member;
 
-  if (!IS_STRUCT (type) || !SPEC_STRUCT (type)->anonStructs ||
-      (group && group->type != INIT_DEEP))
+  if (!IS_STRUCT (type) ||
+      (!SPEC_STRUCT (type)->initStruct && !SPEC_STRUCT (type)->anonStructs))
     return NULL;
+
+  /* A designated initializer can omit a whole array element. Walk
+     the same subobjects as for an explicit empty initializer. */
+  if (group && group->type == INIT_HOLE)
+    *list = group = NULL;
+  if (group && group->type != INIT_DEEP)
+    return NULL;
+  if (SPEC_STRUCT (type)->initStruct)
+    {
+      member = initializerStruct (type);
+      if (group)
+        *list = reorderIlist (member, group);
+      return member;
+    }
 
   field = SPEC_STRUCT (type)->fields;
   while (field && IS_BITFIELD (field->type) && SPEC_BUNNAMED (field->etype))
@@ -673,7 +791,7 @@ anonymousStructInitializer (sym_link *type, initList **list)
   member = field ? anonymousStructForField (SPEC_STRUCT (type), field) : NULL;
   /* An omitted union subobject initializes its entire first alternative. */
   if (!group || !group->init.deep)
-    return member;
+    return member ? initializerStruct (member) : NULL;
 
   /* Explicit braces enclose a list of structure fields. All designators
      inside those braces refer to the structure, even unknown ones. */
@@ -707,7 +825,10 @@ anonymousStructInitializer (sym_link *type, initList **list)
         }
 
   if (member)
-    *list = reorderIlist (member, group);
+    {
+      member = initializerStruct (member);
+      *list = reorderIlist (member, group);
+    }
   return member;
 }
 

@@ -1002,6 +1002,35 @@ def check_initializers(cwd, cc, sim, flags, mode=None):
            "DATA and local descriptors")
 
 
+def check_wrapped_initializers(cwd, cc, sim, flags, mode=None):
+    """An anonymous union is one subobject even when its first view spans three bytes."""
+    addr = compile_objects(cwd, cc, [*flags, *([mode] if mode else [])], ("wrapped",))
+    # Trailing padding can leave every field offset correct while extending the table.
+    areas = dict(re.findall(r"^A (CONST|XINIT|XISEG) size (\w+)", (cwd / "wrapped.rel").read_text(), re.M))
+    expect({k: int(v, 16) for k, v in areas.items()}, {"CONST": 88, "XINIT": 9, "XISEG": 9},
+           "wrapped initializer sizes")
+    data = image(cwd)
+    pointer = "01 45 c2" if mode else "c2 45 00"
+    pair = "21 22" if mode == "--keil-data" else "22 21"
+    for name, text in (
+        ("updates", "02 12 34 01 02 03 04 05 06 07 " + pointer + " 08 09 0a 0b 0c 0d 0e "
+                    "00 56 78 00 00 00 00 00 00 9a"),
+        ("sparse", "00 00 00 09 00 00 01 " + pair),
+        ("outer", "01 02 03 04 05 06 07 00 00 00 08 09 0a 0b"),
+        ("packets", "01 02 03 04 05 00 06 07 08 09 0a 0c 0b 0d 00 11 12 13 0f 10 0e "
+                    "00 " + pair + " 23 24 00 25 1a 00 00 00 00 00 1b"),
+    ):
+        block = bytes.fromhex(text)
+        expect(bytes(data[addr[name]+i] for i in range(len(block))), block, name + " in CODE")
+    base = addr["saved"]
+    out = simulate(cwd, sim, ["set mem xram 0x45c2 0x67", f"break {addr['stop']}", "step 50000",
+                              f"dump /h xram {base} {base+8} 9", "dump /h xram 0x4900 0x4915 22"])
+    expect(dump(out, base, 9), bytes.fromhex("01 23 45 00 67 00 " + pointer), "wrapped XDATA")
+    expect(dump(out, 0x4900, 22), bytes.fromhex("02 34 56 01 67 ab 00 00 67 67 21 22 23 25 24 67 "
+                                              + pointer + " 67 " + pair),
+           "wrapped DATA and automatic fields")
+
+
 def check_initializer_errors(cwd, cc):
     """A promoted struct still has a bound and counts as one union alternative."""
     source = cwd / "badinit.c"
@@ -1017,10 +1046,16 @@ def check_initializer_errors(cwd, cc):
         ("Descriptor x = { .tag = 1, .tag = 2 };", 203),
         ("Descriptor x = { .tag = 1, .bytes = { 2, 3, 4 } };", 147),
         ("union { U a, b; } x = { 1, 2 };", 147),
+        ("Handle x = { 1, 2, 3, 4 };", 68),
+        ("Handle x = { .tag = 1, .ptr = 0 };", 147),
+        ("Handle x = { .tag = 1, .tag = 2 };", 203),
+        ("Handle x = { .missing = 1 };", 26),
+        ("struct { U h; union { struct { U a, b; }; U *p; }; U t; } x = { 1, 2, 3, 4, 5 };", 68),
     ):
         for context in ("const __code %s", "void f(void) { volatile %s (void)x; }"):
             source.write_text("typedef unsigned char U;\n"
                               "typedef union { struct { U tag, high, low; }; U bytes[3]; } Descriptor;\n"
+                              "typedef struct { union { struct { U tag, high, low; }; U *ptr; }; } Handle;\n"
                               + context % decl + "\n")
             out = run(cwd, cc, "-mmcs51", "--std-sdcc11", "--Werror", "-c", source.name, reject=True)
             if f"error {error}:" not in out:

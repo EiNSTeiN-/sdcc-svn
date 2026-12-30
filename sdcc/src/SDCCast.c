@@ -1100,7 +1100,7 @@ findStructField (symbol *fields, symbol *target)
   return NULL; /* not found */
 }
 
-/* Does a designator reach a union with promoted structure fields? */
+/* Does a designator reach an aggregate with promoted union members? */
 static bool
 designatesAnonymousStruct (sym_link *type, designation *d)
 {
@@ -1117,7 +1117,7 @@ designatesAnonymousStruct (sym_link *type, designation *d)
         }
       else
         break;
-      if (IS_STRUCT (type) && SPEC_STRUCT (type)->anonStructs)
+      if (IS_STRUCT (type) && (SPEC_STRUCT (type)->anonStructs || SPEC_STRUCT (type)->initStruct))
         return true;
     }
   return false;
@@ -1135,6 +1135,7 @@ createIvalStruct (ast * sym, sym_link * type, initList * ilist, ast * rootValue)
   ast *lAst;
   symbol *sflds, *old_sflds, *ps;
   initList *iloop;
+  bool nestedUnion;
   sym_link *member = anonymousStructInitializer (type, &ilist);
   sym_link *etype = getSpec (type);
 
@@ -1149,11 +1150,24 @@ createIvalStruct (ast * sym, sym_link * type, initList * ilist, ast * rootValue)
 
   iloop = ilist ? ilist->init.deep : NULL;
 
+  /* A named alternative may receive multiple nested designators.
+     Gather them before initializing the selected union member. */
+  nestedUnion = SPEC_STRUCT (type)->type == UNION &&
+    iloop && iloop->designation && iloop->designation->next;
+  if (nestedUnion)
+    iloop = reorderIlist (type, ilist)->init.deep;
+
   for (sflds = SPEC_STRUCT (type)->fields; ; sflds = sflds->next)
     {
       /* skip past unnamed bitfields */
       if (sflds && IS_BITFIELD (sflds->type) && SPEC_BUNNAMED (sflds->etype))
         continue;
+
+      if (nestedUnion && iloop && iloop->type == INIT_HOLE)
+        {
+          iloop = iloop->next;
+          continue;
+        }
 
       old_sflds = sflds;
       /* designated initializer? */
@@ -1198,6 +1212,15 @@ createIvalStruct (ast * sym, sym_link * type, initList * ilist, ast * rootValue)
             rast = decorateType (resolveSymbols (createIval (lAst, ps->type, NULL, rast, rootValue, 1)), RESULT_TYPE_NONE, true);          
           }
 
+      /* An anonymous subobject is initialized through the promoted
+         names on the enclosing object. There is no field to select. */
+      if (!*sflds->name && IS_STRUCT (sflds->type))
+        {
+          rast = createIval (sym, sflds->type, iloop, rast, rootValue, 1);
+          iloop = iloop ? iloop->next : NULL;
+          continue;
+        }
+
       /* initialize this field */
       sflds->implicit = 1;
       lAst = newNode (PTR_OP, newNode ('&', sym, NULL), newAst_VALUE (symbolVal (sflds)));
@@ -1207,7 +1230,11 @@ createIvalStruct (ast * sym, sym_link * type, initList * ilist, ast * rootValue)
 
       /* Unions can only initialize a single field */
       if (SPEC_STRUCT (type)->type == UNION)
-        break;
+        {
+          while (nestedUnion && iloop && iloop->type == INIT_HOLE)
+            iloop = iloop->next;
+          break;
+        }
     }
 
   if (iloop)
@@ -1507,7 +1534,8 @@ createIval (ast * sym, sym_link * type, initList * ilist, ast * wid, ast * rootV
      before zero-filling the missing fields of their shared subobject. A
      union must select its alternative before reordering its own list. */
   if (ilist && ilist->type == INIT_DEEP &&
-      (IS_ARRAY (type) || (IS_STRUCT (type) && SPEC_STRUCT (type)->type == STRUCT)))
+      (IS_ARRAY (type) || (IS_STRUCT (type) && SPEC_STRUCT (type)->type == STRUCT &&
+                            !SPEC_STRUCT (type)->initStruct)))
     {
       initList *item;
       for (item = ilist->init.deep; item; item = item->next)

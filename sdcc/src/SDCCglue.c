@@ -1308,7 +1308,6 @@ printIvalStruct (symbol *sym, sym_link *type, initList *ilist, struct dbuf_s *oB
 {
   symbol *sflds;
   initList *iloop = NULL;
-  unsigned int skip_holes = 0;
 
   sflds = SPEC_STRUCT (type)->fields;
 
@@ -1351,8 +1350,6 @@ printIvalStruct (symbol *sym, sym_link *type, initList *ilist, struct dbuf_s *oB
     {
       while (sflds)
         {
-          unsigned int oldoffset = sflds->offset;
-
           if (IS_BITFIELD (sflds->type))
             printIvalBitFields (&sflds, &iloop, oBuf);
           else
@@ -1361,19 +1358,6 @@ printIvalStruct (symbol *sym, sym_link *type, initList *ilist, struct dbuf_s *oB
               sflds = sflds->next;
               iloop = iloop ? iloop->next : NULL;
             }
-
-          // Handle members from anonymous unions. Just a hack to fix bug #2643.
-          while (sflds && sflds->offset == oldoffset)
-            {
-              sflds = sflds->next;
-              skip_holes++;
-            }
-        }
-
-      while (skip_holes && iloop && iloop->type == INIT_HOLE)
-        {
-          skip_holes--;
-          iloop = iloop ? iloop->next : NULL;
         }
     }
 

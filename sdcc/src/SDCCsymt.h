@@ -102,6 +102,7 @@ typedef struct structdef
   int type;                     /* STRUCT or UNION            */
   struct symbol *tagsym;        /* tag symbol (NULL if no tag) */
   struct symbol *anonStructs;   /* anonymous structure alternatives in a union */
+  struct structdef *initStruct; /* structure before promoting anonymous unions */
 }
 structdef;
 

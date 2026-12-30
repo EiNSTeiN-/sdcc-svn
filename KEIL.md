@@ -173,6 +173,46 @@ The first two rows emit `02 12 31` and `00 56 78` in every layout. Each byte fie
 
 SDCC now initializes the anonymous structure as a single union member. It also accepts `{ { 2, 0x12, 0x31 } }` and groups nested designators such as `.address.high` and `.address.low` before zeroing omitted fields. Initializing a fourth field or mixing members of different alternatives still produces a diagnostic. The [descriptor fixture](sdcc/support/keil/initializers.c) checks CODE tables, initialized XDATA and DATA, and automatic variables across all six models.
 
+#### Anonymous unions inside structures
+
+An enclosing structure can expose the bytes and the pointer by name. Keep the union when the type also has a structure tag or other fields.
+
+```c
+#include <stdint.h>
+
+typedef struct {
+    union {
+        struct { uint8_t tag, high, low; };
+        volatile uint8_t *pointer;
+    };
+} Handle;
+
+typedef struct {
+    Handle handle;
+    uint8_t size[2];
+    uint8_t footer[5];
+} Update;
+
+volatile __xdata __at(0x45c2) uint8_t payload;
+const __code Update updates[] = {
+    { { 2, 0x12, 0x34 }, { 1, 2 }, { 3, 4, 5, 6, 7 } },
+    { { .pointer = &payload }, { 8, 9 }, { 10, 11, 12, 13, 14 } },
+    { .handle.low = 0x78, .handle.high = 0x56, .footer[4] = 0x9a }
+};
+```
+
+With `--keil-generic-pointers` or `--keil-data`, the linked CODE bytes are
+
+```text
+02 12 34 01 02 03 04 05 06 07
+01 45 c2 08 09 0a 0b 0c 0d 0e
+00 56 78 00 00 00 00 00 00 9a
+```
+
+The default SDCC layout puts `c2 45 00` in the second row's pointer. Each row occupies ten bytes in every layout. The compiler emits the selected three-byte union member once, then starts `size` at offset 3. A positional initializer after the union continues with the next field of the enclosing structure. Designators can also select individual fields in a row or skip whole array elements.
+
+Earlier compilers could emit three extra zeros after each handle while reporting the correct `sizeof(Update)`. When checking such a table, verify the assembled extent and linked bytes. The [wrapped initializer fixture](sdcc/support/keil/wrapped.c) checks both, plus initialized XDATA, DATA, and automatic objects across all six memory models.
+
 ### Pointers to string literals
 
 Use the string expression directly when a descriptor accepts a pointer to untyped data.

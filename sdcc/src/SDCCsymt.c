@@ -1879,6 +1879,21 @@ promoteAnonStructs (int su, structdef * sdef)
   symbol *dupfield;
   int base;
 
+  /* Member access needs the promoted names, but initialization must
+     visit an anonymous union only once, even when the first alternative
+     spans several offsets. Keep the declaration order for that walk. */
+  if (su == STRUCT)
+    for (field = sdef->fields; field; field = field->next)
+      if (!*field->name && IS_STRUCT (field->type) &&
+          (SPEC_STRUCT (field->type)->type == UNION || SPEC_STRUCT (field->type)->initStruct))
+        {
+          structdef *init = Safe_alloc (sizeof (structdef));
+          *init = *sdef;
+          init->fields = copySymbolChain (sdef->fields);
+          sdef->initStruct = init;
+          break;
+        }
+
   tofield = &sdef->fields;
   for (field = sdef->fields; field; field = nextfield)
     {
