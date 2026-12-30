@@ -321,6 +321,68 @@ The [IDATA store test](sdcc/support/keil/addresses.c) also writes the two forms 
 
 The short form needs a known XDATA symbol and a single-use unsigned long consumed immediately by a direct first-register argument, an ordinary return or an IDATA store. A constant high word over a zero-extended address can use the same path. Loaded pointers, signed extensions, intervening memory-space conversions and `__keil` register calls retain their existing handling.
 
+#### Passing a placed XDATA address on the stack
+
+When a symbol has a fixed hardware or firmware address, put its placement in a [shared declaration](sdcc/support/keil/placed.h). Include the header in the [owner](sdcc/support/keil/placed_owner.c) as well as the [caller](sdcc/support/keil/placed.c).
+
+```c
+/* placed.h */
+typedef struct { uint8_t key, flag; } Entry;
+#define ENTRY_ADDRESS 0x5556
+#define SETTING_ADDRESS 0x5680
+extern volatile __xdata __at(ENTRY_ADDRESS) Entry placed;
+extern volatile __xdata __at(SETTING_ADDRESS) uint8_t setting;
+void submit(uint8_t index, volatile __xdata Entry *entry);
+
+/* placed_owner.c */
+volatile __xdata __at(ENTRY_ADDRESS) Entry placed;
+volatile __xdata __at(SETTING_ADDRESS) uint8_t setting;
+
+/* placed.c */
+void submit_placed(void)
+{
+    submit(0, &placed);
+}
+```
+
+With the large stack-auto flags above, `--keil-xdata-addresses` and peephole optimization enabled, the second argument goes on the internal stack. Its low byte is `0x56` and its high byte is `0x55`. The compiler can derive the second byte in one instruction.
+
+```asm
+mov   a,#_placed
+push  acc
+dec   a
+push  acc
+mov   dpl,#0x00
+lcall _submit
+dec   sp
+dec   sp
+ret
+```
+
+With `--keil-data`, the high byte goes first. The compiler emits `mov a,#(_placed >> 8)` and uses `inc a` between the pushes. Equal bytes share the first load. Increment and decrement wrap at eight bits. Other byte pairs keep separate loads. Taking the address performs no XDATA read.
+
+The caller still imports `_placed`. **The short sequence relocates only the first byte.** Every declaration and the definition must agree on the address. Recompile each caller when the address changes. Including the declaration in the owner lets SDCC diagnose a missing or conflicting placement there. For a symbol that can move at link time, use `extern volatile __xdata Entry movable;` in the caller and put `__at(...)` only on the definition. The test relinks that same caller at two different object addresses and checks both bytes.
+
+#### Reading a placed XDATA byte
+
+In the same [caller](sdcc/support/keil/placed.c), one branch of `sample_setting` selects the volatile byte for a common call.
+
+```c
+else if (mode == 19)
+    value = setting;
+```
+
+The load writes its result directly into the register that carries `value` to the call.
+
+```asm
+mov   dptr,#_setting
+movx  a,@dptr
+mov   r6,a
+sjmp  00109$
+```
+
+This removes a single-use register copy. The read still occurs exactly once on the selected path. Spills, address-taken temporaries and volatile destinations retain their separate operations. Both placement optimizations require an explicit `extern __xdata __at(...)` declaration and are disabled by `--no-peep`.
+
 #### Returning two addresses in a 32-bit value
 
 Some interfaces return a storage address in the high word and an XDATA address in the low word. With the same option and ordinary SDCC return convention, the [packet example](sdcc/support/keil/addresses.c) keeps both addresses visible in C.

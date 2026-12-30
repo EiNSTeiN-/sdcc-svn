@@ -2904,6 +2904,46 @@ genXpush (iCode * ic)
   freeAsmop (IC_LEFT (ic), NULL, ic, TRUE);
 }
 
+/* An explicit XDATA placement fixes both bytes of an address. On the
+   internal stack consecutive equal or adjacent bytes can share ACC.
+   An ordinary extern must still receive two independent relocations. */
+static bool
+c51PlacedXdata (operand *op)
+{
+  return IS_TRUE_SYMOP (op) && SPEC_SCLS (OP_SYM_ETYPE (op)) == S_XDATA &&
+    SPEC_ABSA (OP_SYM_ETYPE (op)) && IS_EXTERN (OP_SYM_ETYPE (op));
+}
+
+static bool
+c51PushPlacedAddress (operand *op)
+{
+  iCode *def;
+  unsigned address, first, second, delta;
+
+  if (!IS_ITEMP (op) || AOP_TYPE (op) != AOP_IMMD || AOP_SIZE (op) != 2 ||
+      !IS_FARPTR (operandType (op)) || !OP_SYMBOL (op)->remat)
+    return false;
+
+  def = OP_SYMBOL (op)->rematiCode;
+  if (!def || def->op != ADDRESS_OF || !c51PlacedXdata (IC_LEFT (def)) ||
+      (IC_RIGHT (def) && (!isOperandLiteral (IC_RIGHT (def)) || operandLitValueUll (IC_RIGHT (def)))))
+    return false;
+
+  address = SPEC_ADDR (OP_SYM_ETYPE (IC_LEFT (def)));
+  first = (address >> (8 * objectByte (op, 0))) & 0xff;
+  second = (address >> (8 * objectByte (op, 1))) & 0xff;
+  delta = (second - first) & 0xff;
+  if (delta != 0 && delta != 1 && delta != 0xff)
+    return false;
+
+  MOVA (aopGet (op, objectByte (op, 0), FALSE, TRUE));
+  emitpush ("acc");
+  if (delta)
+    emitcode (delta == 1 ? "inc" : "dec", "a");
+  emitpush ("acc");
+  return true;
+}
+
 /*-----------------------------------------------------------------*/
 /* genIpush - generate code for pushing this gets a little complex */
 /*-----------------------------------------------------------------*/
@@ -2951,6 +2991,12 @@ genIpush (iCode * ic)
 
   // pushSide(IC_LEFT(ic), AOP_SIZE(IC_LEFT(ic)));
   size = AOP_SIZE (IC_LEFT (ic));
+
+  if (options.keil_xdata_addresses && !options.nopeep && c51PushPlacedAddress (IC_LEFT (ic)))
+    {
+      freeAsmop (IC_LEFT (ic), NULL, ic, TRUE);
+      return;
+    }
 
   prev = Safe_strdup ("");
   while (size--)
@@ -12662,6 +12708,28 @@ genFarFarAssign (operand * result, operand * right, iCode * ic)
   freeAsmop (result, NULL, ic, FALSE);
 }
 
+/* A volatile source can leave a compiler temporary between the read and
+   the selected register. Consume the read once directly in its final
+   register. Do not combine spill locations or observable assignments. */
+static bool
+c51PlacedByteCopy (iCode *ic)
+{
+  iCode *copy = ic->next;
+  operand *mid = IC_RESULT (ic), *dest;
+
+  if (!copy || copy->generated || copy->op != '=' || POINTER_SET (copy) ||
+      !c51PlacedXdata (IC_RIGHT (ic)) || !IS_CHAR (operandType (IC_RIGHT (ic))) ||
+      !IS_ITEMP (mid) || OP_SYMBOL (mid)->addrtaken || OP_SYMBOL (mid)->isspilt ||
+      OP_SYMBOL (mid)->nRegs != 1 || !IS_CHAR (operandType (mid)) ||
+      bitVectnBitsOn (OP_DEFS (mid)) != 1 || bitVectnBitsOn (OP_USES (mid)) != 1 ||
+      !isOperandEqual (IC_RIGHT (copy), mid))
+    return false;
+
+  dest = IC_RESULT (copy);
+  return IS_ITEMP (dest) && IS_CHAR (operandType (dest)) && !isOperandVolatile (dest, TRUE) &&
+    !OP_SYMBOL (dest)->isspilt && OP_SYMBOL (dest)->nRegs == 1 && !OP_SYMBOL (dest)->addrtaken;
+}
+
 /*-----------------------------------------------------------------*/
 /* genAssign - generate code for assignment                        */
 /*-----------------------------------------------------------------*/
@@ -14898,6 +14966,13 @@ gen51Code (iCode * lic)
         case '=':
           if (POINTER_SET (ic))
             genPointerSet (ic, hasInc (IC_RESULT (ic), ic, getSize (operandType (IC_RIGHT (ic)))));
+          else if (options.keil_xdata_addresses && !options.nopeep && c51PlacedByteCopy (ic))
+            {
+              iCode load = *ic;
+              IC_RESULT (&load) = IC_RESULT (ic->next);
+              genAssign (&load);
+              ic->next->generated = 1;
+            }
           else
             genAssign (ic);
           break;

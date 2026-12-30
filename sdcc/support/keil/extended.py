@@ -1743,3 +1743,40 @@ def check_xdata_addresses(cwd, cc, sim, flags):
                      [("write", 0x5122), ("read", 0x5122)] + cursor * 2 +
                      [("read", 0x5120), ("read", 0x5121), ("read", base + 7)],
                      range(base, base + 7))
+
+
+def check_placed_xdata(cwd, cc, sim, flags):
+    """A placed extern can use its declaration. Relink the ordinary extern twice."""
+    run(cwd, cc, *flags, "--keil-xdata-addresses", "-c", HERE / "placed.c")
+    obj = (cwd / "placed.rel").read_text()
+    for name in ("placed", "movable", "setting"):
+        expect(obj.count(f"S _{name} Ref"), 1, f"retain external owner of {name}")
+    big = "--keil-data" in flags
+    order = "big" if big else "little"
+    compact = "--model-large" in flags and "--stack-auto" in flags and "--no-peep" not in flags
+    for base in (0x2324, 0x7ffe):
+        run(cwd, cc, *flags, f"-DMOVABLE_ADDRESS={base}", "-c", HERE / "placed_owner.c")
+        run(cwd, cc, *flags, "-o", "app.ihx", "placed_owner.rel", "placed.rel")
+        addr = symbols(cwd)
+        expect([addr[k] for k in ("placed", "setting", "movable")], [0x5556, 0x5680, base], "owner map")
+        if compact:
+            code = image(cwd)
+            # Check both argument bytes independently of the receiving C code.
+            first = (0x5556).to_bytes(2, order)[0]
+            entry = [0x74, first, 0xc0, 0xe0, 0x04 if big else 0x14, 0xc0, 0xe0]
+            expect([code[addr["submit_placed"] + i] for i in range(len(entry))], entry, "fixed pointer push")
+            first, second = base.to_bytes(2, order)
+            entry = [0x74, first, 0xc0, 0xe0, 0x74, second, 0xc0, 0xe0]
+            expect([code[addr["submit_movable"] + i] for i in range(len(entry))], entry, "relocated pointer push")
+            # sample_setting is the last function in placed.c.
+            size = int(re.search(r"^A CSEG size (\w+)", obj, re.M)[1], 16)
+            end = addr["submit_placed"] + size
+            body = bytes(code[p] for p in range(addr["sample_setting"], end))
+            pos = body.index(bytes.fromhex("90 56 80 e0")) + 4
+            expect(body[pos] & 0xf8, 0xf8, "copy the volatile byte from A to one register")
+            expect(body[pos + 1], 0x80, "jump to the common call without another register copy")
+        out = simulate(cwd, sim, [f"break {addr['done']}", "step 30000", "dump /h xram 0x5700 0x5708 9"])
+        expect(dump(out, 0x5700, 9), (0x5556).to_bytes(2, order) + base.to_bytes(2, order)
+               + bytes.fromhex("87 68 ff 00 04"), "placed argument, movable argument and samples")
+        check_events(cwd, sim, addr["before"], addr["done"],
+                     [("read", 0x5681), ("read", 0x5557), ("read", 0x5680)], [0x5556, base, base + 1])
