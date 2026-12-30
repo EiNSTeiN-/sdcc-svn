@@ -3581,6 +3581,92 @@ c51PackAddressArguments (iCode *head)
     }
 }
 
+static bool
+c51UnsignedWord (operand *op)
+{
+  return IS_INT (operandType (op)) && IS_UNSIGNED (operandType (op)) && operandSize (op) == 2;
+}
+
+/* The low word of a packed address can compete with its four-byte
+   source. Only fold the index copy when at least one such source
+   would need a new spill slot. Otherwise keeping the index in a
+   register pair can add more call saves than the conversion costs. */
+static bool
+c51PackedLowWord (operand *word)
+{
+  iCode *cast;
+  operand *packed;
+
+  if (!c51SingleUnsigned (word, 2))
+    return false;
+  cast = hTabItemWithKey (iCodehTab, bitVectFirstBit (OP_DEFS (word)));
+  if (!IS_CAST_ICODE (cast))
+    return false;
+  packed = IC_RIGHT (cast);
+  return IS_ITEMP (packed) && !SPIL_LOC (packed) && IS_INT (operandType (packed)) &&
+    IS_UNSIGNED (operandType (packed)) && operandSize (packed) == 4;
+}
+
+/* A signed loop index and its unsigned conversion have the same 16
+   bits for modular address addition. Keeping both live through calls
+   can cost a register pair and force unrelated values onto the stack.
+   Check all uses before replacing the copy in this basic block. */
+static void
+c51PackIndex (iCode *cast, eBBlock *block)
+{
+  operand *index = IC_RIGHT (cast), *copy = IC_RESULT (cast);
+  symbol *slot;
+  iCode *ic;
+  int uses;
+  bool crossedCall = false, packed = false;
+
+  if (!IS_ITEMP (index) || !IS_INT (operandType (index)) || IS_UNSIGNED (operandType (index)) ||
+      operandSize (index) != 2 || OP_SYMBOL (index)->addrtaken || isOperandVolatile (index, true) ||
+      !IS_ITEMP (copy) || !c51UnsignedWord (copy) || SPIL_LOC (copy) || OP_SYMBOL (copy)->addrtaken ||
+      isOperandVolatile (copy, true) || bitVectnBitsOn (OP_DEFS (copy)) != 1 ||
+      OP_LIVETO (index) <= OP_LIVETO (copy))
+    return;
+
+  /* Restrict this to a private stack slot. With direct DATA storage
+     the extra call saves can cost more than the reloads. */
+  slot = SPIL_LOC (index);
+  if (!slot || !slot->islocal || !slot->onStack || slot->addrtaken || IS_VOLATILE (slot->etype))
+    return;
+
+  uses = bitVectnBitsOn (OP_USES (copy));
+  if (uses < 2)
+    return;
+
+  for (ic = cast->next; ic && uses; ic = ic->next)
+    {
+      operand *base;
+
+      if (ic->op == INLINEASM || bitVectBitValue (OP_DEFS (index), ic->key))
+        return;
+      if (ic->op == CALL || ic->op == PCALL)
+        crossedCall = true;
+      if (!bitVectBitValue (OP_USES (copy), ic->key))
+        continue;
+      if (ic->op != '+' || !c51UnsignedWord (IC_RESULT (ic)) ||
+          !c51UnsignedWord (IC_LEFT (ic)) || !c51UnsignedWord (IC_RIGHT (ic)))
+        return;
+      base = isOperandEqual (IC_LEFT (ic), copy) ? IC_RIGHT (ic) : IC_LEFT (ic);
+      if (isOperandEqual (base, copy))
+        return;
+      if (c51PackedLowWord (base))
+        packed = true;
+      uses--;
+    }
+  if (uses || !crossedCall || !packed)
+    return;
+
+  replaceAllSymBySym (cast->next, copy, index, &block->ndompset);
+  bitVectUnSetBit (OP_USES (index), cast->key);
+  bitVectUnSetBit (OP_DEFS (copy), cast->key);
+  remiCodeFromeBBlock (block, cast);
+  hTabDeleteItem (&iCodehTab, cast->key, cast, DELETE_ITEM, NULL);
+}
+
 /*-----------------------------------------------------------------*/
 /* packRegisters - does some transformations to reduce register    */
 /*                   pressure                                      */
@@ -3591,6 +3677,11 @@ packRegisters (eBBlock ** ebpp, int blockno)
   iCode *ic;
   int change = 0;
   eBBlock *ebp = ebpp[blockno];
+
+  if (options.keil_xdata_addresses && ebp->depth)
+    for (ic = ebp->sch; ic; ic = ic->next)
+      if (IS_CAST_ICODE (ic))
+        c51PackIndex (ic, ebp);
 
   do
     {

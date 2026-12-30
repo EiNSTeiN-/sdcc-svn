@@ -935,6 +935,44 @@ With `tag = 0x82` and `offset = 0x1234`, the [simulator tests](sdcc/support/keil
 | `0x42fc` | `0x4303` | `0x00005537` | `0x825537` | 0 | `0x55` |
 | `0xfff8` | `0xffff` | `0x00011233` | `0x821233` | 1 | `0x12` |
 
+#### Signed loop indices for packed addresses
+
+Use a signed loop variable when the stopping test is signed. In this [row blending example](sdcc/support/keil/signed_index.c), each plane supplies a page number and a 16-bit address. Adding `x` to the low word wraps at 65536. It leaves the page number alone.
+
+```c
+void blend(int16_t first)
+{
+    for (int16_t x = first; x < limit; ++x) {
+        uint32_t base = plane_base(0);
+        uint8_t a = sample(base >> 16, (uint16_t)base + x);
+        base = plane_base(1);
+        uint8_t b = sample(base >> 16, (uint16_t)base + x);
+        b += a;
+        base = plane_base(2);
+        paint(base >> 16, (uint16_t)base + x, b);
+    }
+}
+```
+
+Compile with `-mmcs51 --model-large --stack-auto --fomit-frame-pointer --std-sdcc11 --opt-code-size --keil-data --keil-active-bank --keil-xdata-addresses`. The [test owner](sdcc/support/keil/index_owner.c) declares the limit in volatile XDATA. SDCC reads both bytes on each iteration and compares signed values by flipping the high sign bits before subtraction. The first address addition uses the same two bytes of `x` from the stack. R7:R6 holds the low word of `base`.
+
+```asm
+mov   r0,sp
+dec   r0
+dec   r0
+mov   a,@r0
+add   a,r6
+mov   r6,a
+inc   r0
+mov   a,@r0
+addc  a,r7
+mov   r7,a
+```
+
+For example, `x = -2` and `base = 0x120001UL` pass page `0x12` and address `0xffff` to `sample`. The frame reserves four bytes with `add a,#0x04`. This version of `blend` takes 240 code bytes. The previous allocator reserved 15 bytes and emitted 371 code bytes with those flags.
+
+The allocator can drop a shared conversion to `uint16_t` when a private signed stack index stays live across the additions. It checks that every use of the copy is an unsigned word addition in the same loop block, the index stays unchanged through the last use, and a packed temporary would compete for registers across calls. A volatile index, a use in an unsigned comparison or a sum that needs its high word keeps the normal conversion. The [simulator checks](sdcc/support/keil/extended.py) include empty rows, both signed endpoints, wrapping addresses and a limit that changes during a call.
+
 ## Word fields and callbacks
 
 ```c

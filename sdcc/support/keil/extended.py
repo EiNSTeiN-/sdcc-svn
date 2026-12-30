@@ -1875,6 +1875,37 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
                      [("write", 0x51ca), ("read", 0x51ca)] * 2,
                      range(base, base + 7))
 
+    if "--stack-auto" in flags:
+        check_signed_index(cwd, cc, sim, flags)
+
+
+def check_signed_index(cwd, cc, sim, flags):
+    """The signed comparison needs the index. Its low word also works for each address."""
+    opts = [*flags, "--keil-active-bank", "--keil-xdata-addresses"]
+    bank = 0x10 if "--no-peep" in flags else 0x08
+    run(cwd, cc, *opts, f"-DBANK={bank}", "-c", HERE / "index_owner.c")
+    run(cwd, cc, *opts, "-c", HERE / "signed_index.c")
+    run(cwd, cc, *opts, "-o", "app.ihx", "index_owner.rel", "signed_index.rel")
+    addr = symbols(cwd)
+    code = image(cwd)
+    # With an omitted frame pointer the prologue directly allocates four bytes.
+    entry = bytes(code[addr["blend"] + i] for i in range(6))
+    expect(entry, bytes.fromhex("e5 81 24 04 f5 81"), "signed loop index frame")
+    out = simulate(cwd, sim, [f"break {addr['done']}", "step 150000",
+                              "dump /h xram 0x5910 0x5939 42", "dump /h xram 0x5950 0x5952 3"])
+    expect(dump(out, 0x5950, 3), bytes([42, bank, 0x68]), "count, active bank and stack balance")
+    expected = bytearray()
+    for index in (-2, -1, 0, 1, -32768, 32766):
+        for base in (1, 0xfffe, 0x7ffe):
+            expected.extend(((base + index) & 0xffff).to_bytes(2, "big"))
+        expected.append((sum(expected[-6:-2]) + 0x12 + 0x34 + 0x56) & 0xff)
+    expect(dump(out, 0x5910, 42), expected, "wrapped addresses and page arguments")
+    # The fourth paint shortens the row. The loop must sample the limit again.
+    write = [("write", 0x5900), ("write", 0x5901)]
+    read = [("read", 0x5900), ("read", 0x5901)]
+    check_events(cwd, sim, addr["before"], addr["done"],
+                 (write + read) * 3 + write + read * 4 + write + read + (write + read * 2) * 2)
+
 
 def check_placed_xdata(cwd, cc, sim, flags):
     """A placed extern can use its declaration. Relink the ordinary extern twice."""
