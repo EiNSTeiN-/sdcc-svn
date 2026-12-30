@@ -3145,6 +3145,37 @@ c51SingleUnsigned (operand *op, unsigned size)
     bitVectnBitsOn (OP_DEFS (op)) == 1 && bitVectnBitsOn (OP_USES (op)) == 1;
 }
 
+/* A symbolic first argument can be formed between a packed address
+   and its stack push. Only look past address computations the allocator
+   already rematerializes at the SEND. They emit no loads or stores. */
+static bool
+c51ArgumentAddress (iCode *ic, operand *previous)
+{
+  operand *result;
+
+  if (!previous)
+    {
+      if (!rematerializableAddress (ic))
+        return false;
+    }
+  else if (!IS_FARPTR (operandType (previous)))
+    return false;
+  else if (IS_CAST_ICODE (ic))
+    {
+      if (!isOperandEqual (IC_RIGHT (ic), previous))
+        return false;
+    }
+  else if ((ic->op != '+' && ic->op != '-') || !isOperandEqual (IC_LEFT (ic), previous) ||
+           !isOperandLiteral (IC_RIGHT (ic)))
+    return false;
+
+  result = IC_RESULT (ic);
+  if (!IS_ITEMP (result) || !OP_SYMBOL (result)->remat || OP_SYMBOL (result)->rematiCode != ic ||
+      bitVectnBitsOn (OP_USES (result)) != 1)
+    return false;
+  return IS_CAST_ICODE (ic) ? c51SingleUnsigned (result, 2) : IS_FARPTR (operandType (result));
+}
+
 /* Keep the address symbolic until its single use. A direct call can
    take it in the first register argument or in an internal stack slot.
    Literal pushes and copies from incoming stack slots stay in order.
@@ -3153,28 +3184,37 @@ static bool
 c51PackedUse (iCode *def, bool argument)
 {
   iCode *use = def->next;
-  operand *value = IC_RESULT (def);
+  operand *value = IC_RESULT (def), *first = NULL;
   bool pushed = false;
 
   if (argument && !options.useXstack)
-    while (use && !use->generated && use->op == IPUSH && use->parmPush)
-      {
-        operand *parm = IC_LEFT (use);
+    {
+      while (use && !use->generated && c51ArgumentAddress (use, first))
+        {
+          first = IC_RESULT (use);
+          use = use->next;
+        }
 
-        if (IS_ITEMP (parm) && isOperandEqual (parm, value) && operandSize (parm) == 4)
-          pushed = true;
-        else if (!isOperandLiteral (parm) &&
-                 !(IS_TRUE_SYMOP (parm) && OP_SYMBOL (parm)->_isparm && isOperandOnStack (parm) &&
-                   !isOperandVolatile (parm, TRUE)))
-          return false;
-        use = use->next;
-      }
+      while (use && !use->generated && use->op == IPUSH && use->parmPush)
+        {
+          operand *parm = IC_LEFT (use);
+
+          if (IS_ITEMP (parm) && isOperandEqual (parm, value) && operandSize (parm) == 4)
+            pushed = true;
+          else if (!isOperandLiteral (parm) &&
+                   !(IS_TRUE_SYMOP (parm) && OP_SYMBOL (parm)->_isparm && isOperandOnStack (parm) &&
+                     !isOperandVolatile (parm, TRUE)))
+            return false;
+          use = use->next;
+        }
+    }
 
   if (!use || use->generated)
     return false;
 
   if (argument)
     return use->op == SEND && use->argreg == 1 && (pushed || isOperandEqual (IC_LEFT (use), value)) &&
+      (!first || (pushed && isOperandEqual (IC_LEFT (use), first))) &&
       use->next && use->next->op == CALL && !FUNC_ISKEIL (operandType (IC_LEFT (use->next)));
 
   if (POINTER_SET (use))
@@ -3283,7 +3323,7 @@ c51PackAddressArguments (iCode *head)
       if (!IS_CAST_ICODE (ic) || !next || ic->generated || next->generated ||
           !c51SingleUnsigned (IC_RESULT (ic), 4) || OP_SYMBOL (IC_RESULT (ic))->remat)
         continue;
-      if (next->op != SEND && next->op != IPUSH &&
+      if (next->op != SEND && next->op != IPUSH && next->op != ADDRESS_OF &&
           ((next->op != '|' && next->op != '+') || !isOperandLiteral (IC_RIGHT (next))))
         continue;
 

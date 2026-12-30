@@ -451,7 +451,57 @@ uint8_t copy_packet(uint8_t status, uint32_t source)
 }
 ```
 
-Here SDCC saves `status`, pushes the two-byte count and the four bytes of `source`, then loads the destination in DPTR, B and A. The [two-unit tests](sdcc/support/keil/address_owner.c) check the values and the returned status. The compiler only looks through consecutive internal stack parameter pushes that lead to an ordinary direct call with the first argument in registers. It stops at a volatile read, a register-sourced variable argument or other intervening code. External stack pushes, indirect calls and `__keil` register calls keep their usual handling.
+Here SDCC saves `status`, pushes the two-byte count and the four bytes of `source`, then loads the destination in DPTR, B and A. The [two-unit tests](sdcc/support/keil/address_owner.c) check the values and the returned status. The compiler recognizes an optional fixed first address followed by consecutive internal stack pushes and an ordinary direct call with its first argument in registers. It stops at a volatile read, a register-sourced variable argument or other intervening code. External stack pushes, indirect calls and `__keil` register calls keep their usual handling.
+
+#### Passing two symbolic XDATA arguments
+
+A call can pass one fixed XDATA address in DPTR and another as part of a packed integer on the internal stack. Keep the two [object definitions](sdcc/support/keil/address_owner.c) separate from the [caller](sdcc/support/keil/addresses.c).
+
+```c
+extern volatile __xdata uint16_t addresses[8];
+extern volatile __xdata Message queue[2];
+void accept_slot(uint16_t slot, uint32_t source);
+
+void send_slot(void)
+{
+    accept_slot((uint16_t)&addresses[3], (uint32_t)&queue[1].packet);
+}
+```
+
+With `-mmcs51 --model-large --stack-auto --fomit-frame-pointer --std-sdcc11 --opt-code-size --keil-xdata-addresses --keil-generic-pointers`, the compiler emits this 28-byte function.
+
+```asm
+mov   a,#(_queue + 0x0005)
+push  acc
+mov   a,#((_queue + 0x0005) >> 8)
+push  acc
+mov   a,#0x01
+push  acc
+clr   a
+push  acc
+mov   dptr,#(_addresses + 0x0006)
+lcall _accept_slot
+mov   a,sp
+add   a,#0xfc
+mov   sp,a
+ret
+```
+
+For `addresses` at `0x5100` and `queue` at `0x42fc`, DPTR receives `0x5106` and the stack receives `01 43 01 00`. With `--keil-data` the order is `00 01 43 01` and the caller takes 27 bytes. Adding `--keil-active-bank` preserves those sizes because the pushes use only ACC.
+
+When the interface takes an XDATA pointer, pass `&queue[1].packet.low` directly. The [second example](sdcc/support/keil/addresses.c) also keeps the packed source explicit for an integer interface that requires a fixed upper word.
+
+```c
+void accept_field(volatile __xdata uint8_t *field, uint32_t source);
+
+uint32_t send_field(uint32_t value)
+{
+    accept_field(&queue[1].packet.low, 0x010000UL | (uint16_t)&addresses[5]);
+    return value;
+}
+```
+
+Here DPTR receives `0x4303`, the packed argument is `0x0001510aUL` and the caller preserves `value` across the call. The optimization follows a single-use address of a named object through constant offsets and an optional unsigned word cast. A runtime index, a pointer read from memory or a call to compute the destination requires the ordinary evaluation sequence.
 
 #### Passing a placed XDATA address on the stack
 
@@ -995,7 +1045,7 @@ C promotes the operands of `x % choices` to `int`. Since `x` is an unsigned byte
 
 Both C51 library variants build the 16-bit integer helpers in `libint.lib` with this option. A named entry that needs signed division, a word remainder or a word product can call these ordinary SDCC routines in any of the four PSW banks. Link the matching model, stack convention and data mode. For example, compile a helper translation unit with `sdcc -mmcs51 --model-large --stack-auto --keil-data --keil-active-bank -c helper.c` and use the same model, stack and data flags at the call site and link.
 
-The option covers generated register accesses in the selected unit. A callee compiled separately needs the same treatment if it assumes a fixed register bank. Explicit bank selection, interrupt handlers, naked bodies, inline assembly, bank-switching services and fixed DATA references retain their own contracts. Reserve the occupied register banks when placing ordinary DATA. This does not protect the active bank from clobbers permitted by the calling convention or make static parameter blocks reentrant.
+The option covers generated register accesses in the selected unit. A callee compiled separately needs the same treatment if it assumes a fixed register bank. Explicit bank selection, interrupt handlers, naked bodies, inline assembly, bank-switching services and fixed DATA references retain their own contracts. Reserve the occupied register banks when placing ordinary DATA. For example, an 8052 test using all four banks can link with `--data-loc 0x30` and a separate stack. Check the map for `_bp` when using a frame pointer. A placement at `0x08` aliases R0 in bank one. This does not protect the active bank from clobbers permitted by the calling convention or make static parameter blocks reentrant.
 
 #### Branches across active register saves
 

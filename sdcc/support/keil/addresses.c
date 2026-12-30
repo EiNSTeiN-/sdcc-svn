@@ -147,6 +147,17 @@ uint8_t copy_packet(uint8_t status, uint32_t source)
     return status;
 }
 
+void send_slot(void)
+{
+    accept_slot((uint16_t)&addresses[3], (uint32_t)&queue[1].packet);
+}
+
+uint32_t send_field(uint32_t value)
+{
+    accept_field(&queue[1].packet.low, 0x010000UL | (uint16_t)&addresses[5]);
+    return value;
+}
+
 void store_sources(uint32_t __idata *p)
 {
     p[0] = (uint32_t)&queue[1].packet;

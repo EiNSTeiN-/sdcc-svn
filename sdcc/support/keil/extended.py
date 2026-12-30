@@ -1746,9 +1746,14 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
                 pushes = b"".join(bytes([0x74, part, 0xc0, 0xe0])
                                   for part in (base + offset).to_bytes(2, order))
                 expect(body.count(pushes), 1, name + " pushes both address bytes directly through A")
-            copy = bytes(code[i] for i in range(addr["copy_packet"], addr["store_sources"]))
+            copy = bytes(code[i] for i in range(addr["copy_packet"], addr["send_slot"]))
             expect(copy.count(b"\x90" + (base + 5).to_bytes(2, "big")), 1,
                    "load the address into DPTR when forwarding an incoming stack parameter")
+            for name, end, offset in (("send_slot", "send_field", base + 5),
+                                      ("send_field", "store_sources", 0x510a)):
+                body = bytes(code[i] for i in range(addr[name], addr[end]))
+                pushes = b"".join(bytes([0x74, part, 0xc0, 0xe0]) for part in offset.to_bytes(2, order))
+                expect(body.count(pushes), 1, name + " pushes a linked address before a symbolic argument")
             if tag and "--no-peep" not in flags:
                 prefix = b"\x90" + (base + 5).to_bytes(2, "big") + bytes.fromhex("75 f0 01 e4")
                 jump = b"\x02" + addr["accept_source"].to_bytes(2, "big")
@@ -1765,6 +1770,7 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
                                   "dump /h xram 0x5150 0x515f 16",
                                   "dump /h xram 0x5160 0x516f 16",
                                   "dump /h xram 0x5170 0x517a 11",
+                                  "dump /h xram 0x5180 0x518f 16",
                                   "dump /h iram 0xb0 0xb7 8"])
         expected = b"".join(((base + i) & 0xffff).to_bytes(2, order)
                             for i in (5, 5, 0, 2, 7, 5 + 0x1234, 0, 7))
@@ -1795,6 +1801,9 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
                "packed stack parameters, live return value, event kinds and destination")
         expect(dump(out, 0x5170, 11), source.to_bytes(4, order) + (0x12c3fe42).to_bytes(4, order) +
                (3).to_bytes(2, order) + b"\x96", "packed destination, forwarded source, length and live status")
+        expect(dump(out, 0x5180, 16), (0x5106).to_bytes(2, order) + (base + 7).to_bytes(2, order) +
+               b"".join(x.to_bytes(4, order) for x in (source, 0x1510a, 0x884411ef)),
+               "two independent address arguments and a live value across the call")
         values = (source, base + 5, source, 0x81230000 | (base + 7))
         expect(dump(out, 0x5130, 16), b"".join(x.to_bytes(4, order) for x in values),
                "selector, explicit truncation, direct argument and constant high word")
