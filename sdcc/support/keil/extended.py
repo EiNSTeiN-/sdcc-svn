@@ -2028,16 +2028,18 @@ def check_iram_addresses(cwd, cc, sim, flags):
         bad.write_text("""#include <stdint.h>
 extern volatile __idata uint8_t cells[8];
 extern volatile __idata uint8_t *cursor;
+extern volatile __idata uint8_t * volatile __idata __at(0xd4) fixed_cursor;
 extern volatile uint8_t index;
 extern volatile __pdata uint8_t page[4];
 const __code uint32_t loaded = (uint32_t)(uint8_t)&cursor[1];
+const __code uint16_t indirect = (uint8_t)&fixed_cursor[0] + 2u;
 const __code uint32_t dynamic = (uint32_t)(uint8_t)&cells[index];
 const __code uint32_t read_cell = (uint32_t)(uint8_t)cells[2];
 const __code uint32_t signed_byte = (uint32_t)(int8_t)&cells[3];
 const __code uint32_t paged = (uint32_t)(uint8_t)&page[1];
 """)
         msg = run(cwd, cc, *opts, "--keil-iram-addresses", "-c", bad.name, reject=True)
-        expect(msg.count("error 2:"), 5, "reject nonconstant and unsupported IRAM initializers")
+        expect(msg.count("error 2:"), 6, "reject nonconstant and unsupported IRAM initializers")
     run(cwd, cc, *opts, "--keil-iram-addresses", "-c", HERE / "iram.c")
     obj = (cwd / "iram.rel").read_text()
     for name in ("ring", "count"):
@@ -2053,6 +2055,8 @@ const __code uint32_t paged = (uint32_t)(uint8_t)&page[1];
         def at(name, size):
             return bytes(code[addr[name] + i] for i in range(size))
 
+        expect(at("fixed_offsets", 6), b"".join(x.to_bytes(2, order) for x in (0x1b9, 0xc0, 0x33e)),
+               "placed array stride, integer addition and high bits")
         expect(at("slots", 2), bytes([count, ring + 2]), "DATA and IDATA address bytes")
         expect(at("offsets", 4), (ring + 7).to_bytes(2, order) + count.to_bytes(2, order),
                "zero-extended address words")
@@ -2060,19 +2064,27 @@ const __code uint32_t paged = (uint32_t)(uint8_t)&page[1];
                "zero-extended address records")
         if "--model-large" in flags and "--stack-auto" in flags:
             expect(at("read_last", 3), bytes([0x75, 0x82, ring + 7]), "single-byte call argument")
-            expect(at("first", 6), bytes.fromhex("90 00 3e e4 f5 f0"), "placed DATA address")
+            if "--no-peep" in flags:
+                expect(at("first", 12), bytes.fromhex("75 82 3e 75 83 00 75 f0 00 74 00 22"),
+                       "placed DATA address with explicit zero extension")
+            else:
+                expect(at("first", 7), bytes.fromhex("90 00 3e e4 f5 f0 22"), "placed DATA address")
+                expect(at("high_address", 11), bytes.fromhex("e5 82 25 82 25 e0 24 ba f5 82 22"),
+                       "scale row and add base plus field in one instruction")
             expect(at("last", 8), bytes([0x75, 0x82, ring + 7, 0xe4, 0xf5, 0x83, 0xf5, 0xf0]),
                    "IDATA byte relocation and zero extension")
         start = addr["initial"]
         out = simulate(cwd, sim, [f"break {addr['done']}", "step 60000",
-                                  f"dump /h xram {start} {start + 7} 8", "dump /h xram 0x5a00 0x5a0e 15"])
+                                  f"dump /h xram {start} {start + 7} 8", "dump /h xram 0x5a00 0x5a12 19"])
         expect(dump(out, start, 8), count.to_bytes(4, order) + (ring + 7).to_bytes(4, order),
                "IRAM startup relocations")
-        expect(dump(out, 0x5a00, 15), bytes.fromhex("ab 15 01 01 01 01 01 01 00 00 00 01 01 01 01"),
+        expect(dump(out, 0x5a00, 19),
+               bytes.fromhex("ab 15 01 01 01 01 01 01 00 00 00 01 01 01 01 be 02 01") + bytes([ring + 3]),
                "typed pointer, byte, word, wide cast, register passing, comparisons, index and carry")
         # A direct INC can trigger both watchpoints on the same instruction.
         # Trace reads and writes separately so neither hides the other.
-        guards = [0x3e, *range(ring, ring + 8)]
-        reads = [("read", ring + 1), ("read", ring + 7), ("read", count), ("read", count)]
+        guards = [0x3e, *range(ring, ring + 8), *range(0xb8, 0xc0)]
+        reads = [("read", ring + 1), ("read", ring + 7), ("read", count), ("read", count), ("read", 0xd4)]
         check_events(cwd, sim, addr["before"], addr["done"], reads, guards, watch="r", space="iram")
-        check_events(cwd, sim, addr["before"], addr["done"], [("write", count)], guards, watch="w", space="iram")
+        check_events(cwd, sim, addr["before"], addr["done"], [("write", count), ("write", 0xd4)],
+                     guards, watch="w", space="iram")

@@ -4,7 +4,7 @@ __sfr __at(0xb1) PSBANK;
 volatile __data __at(0x3e) uint8_t status;
 volatile __data __at(COUNT) uint8_t count;
 volatile __idata __at(RING) uint8_t ring[8];
-volatile __xdata __at(0x5a00) uint8_t result[15];
+volatile __xdata __at(0x5a00) uint8_t result[19];
 
 uint8_t sample(void);
 uint8_t read_last(void);
@@ -18,6 +18,9 @@ uint16_t dynamic(uint8_t index);
 uint32_t after_last(void);
 uint32_t before_first(void);
 uint32_t distant(void);
+uint8_t high_address(uint8_t row);
+uint32_t placed_direct(void);
+uint8_t through_cursor(volatile __idata uint8_t *address);
 
 uint8_t peek(volatile __idata uint8_t *cell)
 {
@@ -67,5 +70,13 @@ void main(void)
     result[12] = after_last() == RING + 8UL;
     result[13] = before_first() == 0xfffffffeUL;
     result[14] = distant() == RING + 0x10008UL;
+    result[15] = high_address(1);
+    result[16] = high_address(18);
+#ifdef __SDCC_KEIL_GENERIC_POINTERS
+    result[17] = placed_direct() == 0xb8UL;
+#else
+    result[17] = placed_direct() == 0x4000b8UL;
+#endif
+    result[18] = through_cursor(&ring[3]);
     done();
 }

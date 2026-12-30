@@ -245,7 +245,7 @@ A single cast works for a named object address, array name or element address in
 
 Use `__data` for directly addressed internal RAM and `__idata` for indirectly addressed internal RAM. A typed parameter such as `volatile __idata uint8_t *cell` accepts `&ring[1]` directly. For the ordinary SDCC calling convention the caller passes the byte address in DPL. The callee reads the byte using `MOV A,@R0` or `MOV A,@R1`. A direct address from 80h through ffh selects an SFR, so preserve the indirect type for upper internal RAM. Bytes below 20h also serve as the four register banks. An absolute DATA declaration at 05h always denotes that physical byte, even when another bank is active.
 
-Some interfaces take an address as an unsigned integer. Compile the caller with `--keil-iram-addresses` to keep the object name and any constant offset available for relocation. This defines `__SDCC_KEIL_IRAM_ADDRESSES`. The option works with either pointer layout and either byte order. A separately compiled owner can use the same ABI with the option off.
+Some interfaces take an address as an unsigned integer. Compile the caller with `--keil-iram-addresses` to use a known placement during arithmetic or keep the object name and a constant offset available for relocation. This defines `__SDCC_KEIL_IRAM_ADDRESSES`. The option works with either pointer layout and either byte order. A separately compiled owner can use the same ABI with the option off.
 
 ```c
 extern volatile __data __at(0x3e) uint8_t status;
@@ -283,7 +283,7 @@ _read_last:
     mov  dpl,#(_ring + 0x0007)
     ljmp _read_at
 _first:
-    mov  dptr,#_status
+    mov  dptr,#(0x3e&0x00ff)
     clr  a
     mov  b,a
     ret
@@ -298,6 +298,40 @@ _last:
 The placed address in `first` fits a single DPTR load. The address in `last` uses a byte relocation and clears DPH. In `advance`, `INC _count` performs the volatile update. The caller pushes zero and then `#_count` for the second parameter, loads DPL with 52h and calls `inspect`. Taking the address adds no read of the object.
 
 The [owner](sdcc/support/keil/iram_owner.c) places `count` at 48h and `ring` at 91h in one link. The CODE table contains `00 00 00 94 00 00 00 48`. Relinking the same caller with `count` at 55h and `ring` at f8h yields `00 00 00 fb 00 00 00 55`. The same expressions work in XDATA startup initializers. The tests also check that adding one to the widened address of the last element produces 100h in the second link.
+
+If the declaration gives an absolute address, SDCC can evaluate an explicit unsigned byte or word cast before it combines constants. This also works for the address of an array element with a constant index inside the array. Here the field offset and the start of the array share an immediate operand.
+
+```c
+struct row {
+    uint8_t tag, low, high, extra;
+};
+
+static volatile __idata __at(0xb8) struct row rows[2];
+
+static inline uint8_t field(uint8_t row, uint8_t member)
+{
+    return (uint8_t)((uint8_t)&rows[0] + row * sizeof(struct row) + member);
+}
+
+uint8_t high_address(uint8_t row)
+{
+    return field(row, 2);
+}
+```
+
+With the same flags, `high_address` takes eleven bytes.
+
+```asm
+_high_address:
+    mov  a,dpl
+    add  a,dpl
+    add  a,acc
+    add  a,#0xba
+    mov  dpl,a
+    ret
+```
+
+The first two additions multiply the row index by four. The last adds b8h plus two. Row one gives beh. The final cast wraps the integer result at 256. The calculation never indexes the array with a runtime value or reads its contents. The [tests](sdcc/support/keil/iram.c) also use `(uint16_t)&rows[1] + sizeof(struct row)` in a CODE initializer. The result is 00c0h.
 
 Use an explicit unsigned byte or word cast before widening when an interface takes just the address. A direct `(uint32_t)&ring[1]` in executable code retains the pointer selector, 40h in the ordinary SDCC layout and 00h under the C51 pointer options. The relocation applies to DATA and IDATA objects at fixed offsets. Loaded pointers, automatic stack storage, runtime subscripts, signed conversions, PDATA and SFRs keep their usual handling.
 

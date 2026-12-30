@@ -3460,6 +3460,52 @@ rewriteStructAssignment (ast *tree)
   return decorateType (newTree, RESULT_TYPE_OTHER, true);
 }
 
+/* Fold an explicit unsigned byte or word address before arithmetic
+   combines it with an index or field offset. A direct wide conversion
+   can carry a selector and an unplaced object needs a relocation. */
+static value *
+keilPlacedIramCast (ast *tree)
+{
+  ast *object;
+  symbol *sym;
+  unsigned address, offset = 0;
+
+  if (tree->values.cast.implicitCast || !IS_IRAM_PTR (RTYPE (tree)) ||
+      !IS_ADDRESS_OF_OP (tree->right) || !IS_UNSIGNED (LTYPE (tree)) ||
+      (!IS_CHAR (LTYPE (tree)) && !IS_INT (LTYPE (tree))) || getSize (LTYPE (tree)) > 2)
+    return NULL;
+
+  object = tree->right->left;
+  if (IS_ARRAY_OP (object))
+    {
+      /* &p[0] still loads p when p is itself a placed pointer. */
+      unsigned stride;
+      TYPE_TARGET_ULONGLONG index;
+
+      if (!IS_ARRAY (LTYPE (object)) || !IS_AST_LIT_VALUE (object->right))
+        return NULL;
+      stride = getSize (LTYPE (object)->next);
+      index = ullFromVal (AST_VALUE (object->right));
+      if (!stride || index > 0xff / stride || (index && index >= DCL_ELEM (LTYPE (object))))
+        return NULL;
+      offset = index * stride;
+      object = object->left;
+    }
+  if (!IS_AST_SYM_VALUE (object))
+    return NULL;
+
+  sym = AST_SYMBOL (object);
+  if (!SPEC_ABSA (sym->etype) || sym->onStack || sym->_isparm ||
+      (sym->level && !IS_STATIC (sym->etype) && !IS_EXTERN (sym->etype)) ||
+      (SPEC_SCLS (sym->etype) != S_DATA && SPEC_SCLS (sym->etype) != S_IDATA))
+    return NULL;
+  address = SPEC_ADDR (sym->etype);
+  if (address > 0xff - offset)
+    return NULL;
+  address += offset;
+  return valCastLiteral (LTYPE (tree), address, address);
+}
+
 /*--------------------------------------------------------------------*/
 /* decorateType - compute type for this tree, also does type checking.*/
 /* This is done bottom up, since type has to flow upwards.            */
@@ -4960,6 +5006,22 @@ decorateType (ast *tree, RESULT_TYPE resultType, bool reduceTypeAllowed)
           return tree;
         }
 #endif
+
+      if (options.keil_iram_addresses)
+        {
+          value *placed = keilPlacedIramCast (tree);
+          if (placed)
+            {
+              checkPtrCast (LTYPE (tree), RTYPE (tree), false, false);
+              tree->type = EX_VALUE;
+              tree->opval.val = placed;
+              TTYPE (tree) = placed->type;
+              TETYPE (tree) = placed->etype;
+              tree->left = tree->right = NULL;
+              tree->values.cast.literalFromCast = 1;
+              return tree;
+            }
+        }
 
       /* if the right is a literal replace the tree */
       if (IS_LITERAL (RETYPE (tree)))
