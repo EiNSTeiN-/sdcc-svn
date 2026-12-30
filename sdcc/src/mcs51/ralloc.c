@@ -3176,11 +3176,44 @@ c51ArgumentAddress (iCode *ic, operand *previous)
   return IS_CAST_ICODE (ic) ? c51SingleUnsigned (result, 2) : IS_FARPTR (operandType (result));
 }
 
+/* The word returned in DPTR can stay there for the next direct call.
+   Naming it in C may introduce one copy before the parameter push.
+   Both live ranges must be private, with no other uses or stores. */
+static void
+c51ForwardWord (iCode *push, iCode *send)
+{
+  iCode *call = push->prev;
+  operand *word = IC_LEFT (send), *result = word;
+  symbol *src, *dst;
+
+  if (push->next != send || !call || !c51SingleUnsigned (word, 2))
+    return;
+  if (call->op == '=' && !POINTER_SET (call) && isOperandEqual (IC_RESULT (call), word))
+    {
+      result = IC_RIGHT (call);
+      call = call->prev;
+    }
+  if (!call || call->op != CALL || !IC_RESULT (call) || !c51SingleUnsigned (result, 2) ||
+      !isOperandEqual (IC_RESULT (call), result))
+    return;
+
+  src = OP_SYMBOL (result);
+  dst = OP_SYMBOL (word);
+  if (src->nRegs != 2 || dst->nRegs != 2 || src->isspilt || dst->isspilt ||
+      src->remat || dst->remat || src->accuse || dst->accuse)
+    return;
+
+  src->nRegs = 0;
+  src->ruonly = 1;
+  dst->nRegs = 0;
+  dst->ruonly = 1;
+}
+
 /* A packed address kept across a call can add four registers to the
    caller's save set. Rematerialize it at its single parameter push.
    The address is constant, so all loads and calls stay in order. */
 static bool
-c51PushAfterCall (iCode *def)
+c51PackPushAfterCall (iCode *def)
 {
   iCode *ic, *push;
   bool crossedCall = false;
@@ -3222,10 +3255,13 @@ c51PushAfterCall (iCode *def)
   if (IS_OP_RUONLY (IC_LEFT (ic)))
     return operandSize (IC_LEFT (ic)) == 2 && push->next == ic && push->prev && push->prev->op == CALL &&
       IC_RESULT (push->prev) && isOperandEqual (IC_RESULT (push->prev), IC_LEFT (ic));
+
+  c51ForwardWord (push, ic);
   return true;
 }
 
-/* Keep the address symbolic until its single use. A direct call can
+/* Check the use last. For an argument across a call this may also
+   bind a single-use word to DPTR. A direct call can
    take it in the first register argument or in an internal stack slot.
    Literal pushes and copies from incoming stack slots stay in order.
    Neither needs a register holding the address. */
@@ -3238,7 +3274,7 @@ c51PackedUse (iCode *def, bool argument)
 
   if (argument && !options.useXstack)
     {
-      if (c51PushAfterCall (def))
+      if (c51PackPushAfterCall (def))
         return true;
 
       while (use && !use->generated && c51ArgumentAddress (use, first))
@@ -3299,14 +3335,15 @@ c51XdataAddressCast (iCode *ic, sym_link *from_type, sym_link *to_type, bool arg
 
   if (!IS_FARPTR (from_type) || !IS_INT (to_type) || !IS_UNSIGNED (to_type) ||
       !IS_ITEMP (IC_RESULT (ic)) || isOperandVolatile (IC_RESULT (ic), TRUE) ||
-      (getSize (to_type) != 2 && (!c51SingleUnsigned (IC_RESULT (ic), 4) || !c51PackedUse (ic, argument))))
+      (getSize (to_type) != 2 && !c51SingleUnsigned (IC_RESULT (ic), 4)))
     return false;
 
   def = OP_SYMBOL (IC_RIGHT (ic))->rematiCode;
   while (def && (def->op == '+' || def->op == '-'))
     def = OP_SYMBOL (IC_LEFT (def))->rematiCode;
 
-  return def && def->op == ADDRESS_OF && IS_FARPTR (operandType (IC_RESULT (def)));
+  return def && def->op == ADDRESS_OF && IS_FARPTR (operandType (IC_RESULT (def))) &&
+    (getSize (to_type) == 2 || c51PackedUse (ic, argument));
 }
 
 /* Preserve a symbolic low word until its one use. For a run-time

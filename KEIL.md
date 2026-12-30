@@ -520,12 +520,10 @@ void send_reserved(void)
 }
 ```
 
-With `-mmcs51 --model-large --stack-auto --fomit-frame-pointer --std-sdcc11 --opt-code-size --keil-xdata-addresses --keil-generic-pointers --keil-active-bank` this function takes 36 bytes. SDCC keeps the returned slot in the active bank's R2 and R3 while it pushes the packet address.
+With `-mmcs51 --model-large --stack-auto --fomit-frame-pointer --std-sdcc11 --opt-code-size --keil-xdata-addresses --keil-generic-pointers --keil-active-bank` this function takes 28 bytes. The slot stays in DPTR while the compiler pushes the packet address through A.
 
 ```asm
 lcall _reserve_slot
-mov   r2,dpl
-mov   r3,dph
 mov   a,#(_queue + 0x0005)
 push  acc
 mov   a,#((_queue + 0x0005) >> 8)
@@ -534,8 +532,6 @@ mov   a,#0x01
 push  acc
 clr   a
 push  acc
-mov   dpl,r2
-mov   dph,r3
 lcall _publish_slot
 mov   a,sp
 add   a,#0xfc
@@ -543,11 +539,11 @@ mov   sp,a
 ret
 ```
 
-With `queue` at `0x42fc`, the pushes carry `01 43 01 00`. Substituting `--keil-data` for `--keil-generic-pointers` gives `00 01 43 01` and a 35-byte function. Moving the owner to `0xfff8` changes the address word to `0xfffd` without recompiling the caller.
+With `queue` at `0x42fc`, the pushes carry `01 43 01 00`. Substituting `--keil-data` for `--keil-generic-pointers` gives `00 01 43 01` and a 27-byte function. Moving the owner to `0xfff8` changes the address word to `0xfffd` without recompiling the caller.
 
 SDCC chooses the registers first, then omits the constant address from the registers saved across `reserve_slot`. This applies to a single use on the internal stack of a direct call within the same basic block. Calls, volatile accesses and other arguments retain their order. Indirect calls, inline assembly and calls using the Keil register convention between the definition and push prevent this optimization.
 
-The small model can pass a nested call's word result straight through DPTR. The second [caller](sdcc/support/keil/addresses.c) supplies its own upper word.
+The same forwarding works in the small model and with nested calls. The second [caller](sdcc/support/keil/addresses.c) supplies its own upper word.
 
 ```c
 void send_flagged(void)
@@ -571,7 +567,7 @@ push  acc
 lcall _publish_slot
 ```
 
-At base `0x42fc` the source bytes are `03 43 23 81`. The complete function uses 29 bytes including stack cleanup and return. Forwarding the word this way requires a single intervening packed argument. A return value that also occupies A requires separate handling.
+At base `0x42fc` the source bytes are `03 43 23 81`. The complete function uses 29 bytes including stack cleanup and return. Forwarding the word this way requires a single intervening packed argument. A named unsigned word may introduce one copy. Both the call result and the copy must have only one use. If another operation needs the word or the return value occupies A, the compiler keeps the usual register allocation.
 
 #### Passing a placed XDATA address on the stack
 
