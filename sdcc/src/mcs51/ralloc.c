@@ -3261,11 +3261,32 @@ c51PackPushAfterCall (iCode *def)
   return true;
 }
 
+/* Once the length has its own bank register, its final push can
+   precede an immediate SEND. Keep the push in place. In particular,
+   an active-bank push may use A before the first argument loads it.
+   A register temporary can inherit volatile from a byte already read.
+   Neither that read nor the use of the sampled value moves. */
+static bool
+c51RegisterBytePush (iCode *push, operand *address)
+{
+  operand *byte = IC_LEFT (push);
+  symbol *sym;
+
+  if (!push->next || push->next->op != SEND || !isOperandEqual (IC_LEFT (push->next), address) ||
+      !IS_ITEMP (byte) || OP_LIVETO (byte) != push->seq || bitVectnBitsOn (OP_DEFS (byte)) != 1 ||
+      !IS_CHAR (operandType (byte)) || !IS_UNSIGNED (operandType (byte)))
+    return false;
+
+  sym = OP_SYMBOL (byte);
+  return !sym->addrtaken && !sym->isspilt && !sym->remat && !sym->accuse && !sym->ruonly &&
+    sym->nRegs == 1 && sym->regs[0] && sym->regs[0]->rIdx >= R7_IDX && sym->regs[0]->rIdx <= R0_IDX;
+}
+
 /* Check the use last. For an argument across a call this may also
    bind a single-use word to DPTR. A direct call can
    take it in the first register argument or in an internal stack slot.
-   Literal pushes and copies from incoming stack slots stay in order.
-   Neither needs a register holding the address. */
+   Literal pushes, copies from incoming stack slots and a final
+   register byte push do not need the address until the SEND. */
 static bool
 c51PackedUse (iCode *def, bool argument)
 {
@@ -3290,7 +3311,7 @@ c51PackedUse (iCode *def, bool argument)
 
           if (IS_ITEMP (parm) && isOperandEqual (parm, value) && operandSize (parm) == 4)
             pushed = true;
-          else if (!isOperandLiteral (parm) &&
+          else if (!isOperandLiteral (parm) && !c51RegisterBytePush (use, value) &&
                    !(IS_TRUE_SYMOP (parm) && OP_SYMBOL (parm)->_isparm && isOperandOnStack (parm) &&
                      !isOperandVolatile (parm, TRUE)))
             return false;

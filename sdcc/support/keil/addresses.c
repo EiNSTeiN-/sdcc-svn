@@ -2,6 +2,7 @@
 
 extern volatile __xdata Message queue[2];
 extern volatile __xdata uint16_t addresses[8];
+extern volatile __xdata uint8_t available;
 
 #ifdef __SDCC_KEIL_XDATA_ADDRESSES
 /* Keep the same low word in a CODE table and in the startup copy. */
@@ -174,6 +175,19 @@ void store_sources(uint32_t __idata *p)
 {
     p[0] = (uint32_t)&queue[1].packet;
     p[1] = (uint32_t)(uint16_t)&queue[1].packet.low;
+}
+
+void send_measured(void)
+{
+    uint8_t length = available;
+    acknowledge_length();
+    accept_bytes((uint32_t)&queue[1].packet, length);
+}
+
+void send_tagged(void)
+{
+    uint8_t length = read_length();
+    accept_bytes(0x010000UL | (uint16_t)&queue[1].packet, length);
 }
 
 uint32_t packet_offset(uint16_t offset)

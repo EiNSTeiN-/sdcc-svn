@@ -400,6 +400,43 @@ The caller takes 17 bytes. With `queue` at `0x42fc`, the callee receives `0x0001
 
 The short form needs a known XDATA symbol and a single-use unsigned long. An ordinary return or IDATA store must use it immediately. A direct call can also push literals or forward nonvolatile parameters from the incoming stack before loading the address into registers. The compiler keeps the argument pushes in order. The same rules apply to a constant high word over a zero-extended address. Loaded pointers, signed extensions and intervening memory-space conversions retain their existing handling.
 
+#### Passing an address with a measured length
+
+The final push can also take an unsigned byte from R0 through R7. The [example](sdcc/support/keil/addresses.c) reads the length before acknowledging it. The acknowledgment changes the source byte. The call must use the original measurement.
+
+```c
+extern volatile __xdata uint8_t available;
+
+void send_measured(void)
+{
+    uint8_t length = available;
+    acknowledge_length();
+    accept_bytes((uint32_t)&queue[1].packet, length);
+}
+```
+
+With `--model-large --stack-auto --fomit-frame-pointer --opt-code-size --keil-active-bank --keil-generic-pointers --keil-xdata-addresses`, SDCC emits the following instructions.
+
+```asm
+mov   dptr,#_available
+movx  a,@dptr
+mov   r7,a
+xch   a,r7
+push  acc
+xch   a,r7
+lcall _acknowledge_length
+mov   dptr,#(_queue + 0x0005)
+mov   b,#0x01
+clr   a
+lcall _accept_bytes
+dec   sp
+ret
+```
+
+The 25-byte caller reads `available` once. The push preserves the byte across `acknowledge_length` and supplies the second argument. The first argument goes directly into DPTR, B and A. With `--no-peep`, the saved byte is restored and pushed again before the same address load. Both paths also support `0x010000UL | (uint16_t)&queue[1].packet` when the interface requires an explicit high word.
+
+SDCC checks the register assignment after allocation. The byte must be a temporary with one definition in one bank register. Its last use must be the final push before an ordinary direct call. The temporary may hold a value already read from volatile storage. The new case leaves external stacks, indirect calls, special register conventions and spilled lengths on their existing paths. The [simulator tests](sdcc/support/keil/extended.py) check both argument values at two link addresses. They observe a length of `0x97` before acknowledgment and `0xe2` on the next read.
+
 #### Passing a packed address on the internal stack
 
 The same `--keil-xdata-addresses` option works when a direct call takes a packed address in a later argument. The [event caller](sdcc/support/keil/addresses.c) passes a byte in DPL and a four-byte integer on the stack.

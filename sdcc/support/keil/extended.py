@@ -1699,6 +1699,7 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
         rest, tail = rest.split("_packet_source:")
         direct = tail.split("_store_sources:")[1]
         direct, offsets = direct.split("_packet_offset:")
+        direct = direct.split("_send_measured:")[0]
         packet, offsets = offsets.split("_queue_offset:")
         queue, cursor = offsets.split("_advance_packet:")
         for body in (packet, queue, cursor.split(".area")[0]):
@@ -1767,6 +1768,18 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
                     expect(bytes(code[addr[name] + i] for i in range(len(prefix + tail))), prefix + tail,
                            name + " uses the same DPTR, B and A for a packed argument and return")
         if "--stack-auto" in flags:
+            # Both callees can take a register byte on the stack. The
+            # second example includes an explicit XDATA selector.
+            for name, end in (("send_measured", "send_tagged"), ("send_tagged", "packet_offset")):
+                body = bytes(code[i] for i in range(addr[name], addr[end]))
+                load = b"\x90" + (base + 5).to_bytes(2, "big")
+                call = b"\x12" + addr["accept_bytes"].to_bytes(2, "big")
+                expect(body.count(load), 1, name + " loads the relocated address into DPTR")
+                expect(body.count(call), 1, name + " passes a measured byte")
+                if tag or name == "send_tagged":
+                    clear = b"\x74\x00" if "--no-peep" in flags else b"\xe4"
+                    expect(body.count(load + b"\x75\xf0\x01" + clear + call), 1,
+                           name + " loads the final argument registers together")
             # A named word and a nested call both leave the slot in DPTR.
             source = 0x81230000 | (base + 7)
             pushes = b"".join(bytes([0x74, part, 0xc0, 0xe0]) for part in source.to_bytes(4, order))
@@ -1797,6 +1810,7 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
                                   "dump /h xram 0x5190 0x5199 10",
                                   "dump /h xram 0x51a0 0x51af 16",
                                   "dump /h xram 0x51b0 0x51b5 6",
+                                  "dump /h xram 0x51c0 0x51ca 11",
                                   "dump /h iram 0xb0 0xb7 8"])
         expected = b"".join(((base + i) & 0xffff).to_bytes(2, order)
                             for i in (5, 5, 0, 2, 7, 5 + 0x1234, 0, 7))
@@ -1839,6 +1853,9 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
         total = base + 7 + 0x1234
         expect(dump(out, 0x51b0, 6), (0x820000 | (total & 0xffff)).to_bytes(4, order) +
                bytes([total >> 16, (total >> 8) & 255]), "carry stays separate from the caller's tag")
+        expect(dump(out, 0x51c0, 11), source.to_bytes(4, order) +
+               (0x10000 | (base + 5)).to_bytes(4, order) + b"\x97\xe2\xe2",
+               "pass each sampled length once even when the next call changes the source byte")
         values = (source, base + 5, source, 0x81230000 | (base + 7))
         expect(dump(out, 0x5130, 16), b"".join(x.to_bytes(4, order) for x in values),
                "selector, explicit truncation, direct argument and constant high word")
@@ -1848,7 +1865,8 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
         cursor = [(op, 0x5120 + offset) for op in ("write", "read") for offset in (0, 1)]
         check_events(cwd, sim, addr["select_packet"], addr["stop"],
                      [("write", 0x5122), ("read", 0x5122)] + cursor * 2 +
-                     [("read", 0x5120), ("read", 0x5121), ("read", base + 7)],
+                     [("read", 0x5120), ("read", 0x5121), ("read", base + 7)] +
+                     [("write", 0x51ca), ("read", 0x51ca)] * 2,
                      range(base, base + 7))
 
 

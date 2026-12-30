@@ -24,6 +24,9 @@ static volatile __xdata __at(0x5196) uint32_t first_source;
 static volatile __xdata __at(0x51a0) uint32_t offsets[4];
 static volatile __xdata __at(0x51b0) CursorResult advanced;
 static volatile __xdata __at(0x51b5) uint8_t wrapped_high;
+static volatile __xdata __at(0x51c0) uint32_t measured_sources[2];
+static volatile __xdata __at(0x51c8) uint8_t measured_lengths[2];
+volatile __xdata __at(0x51ca) uint8_t available;
 static __idata __at(0xb0) uint32_t stored[2];
 static __idata __at(0xa0) Transfer transfer;
 static __idata __at(0xa8) uint32_t words[2];
@@ -31,6 +34,16 @@ static __idata __at(0xa8) uint32_t words[2];
 void accept_source(uint32_t source)
 {
     sources[3] = source;
+}
+
+uint8_t read_length(void)
+{
+    return available;
+}
+
+void acknowledge_length(void)
+{
+    available = 0xe2;
 }
 
 void accept_bytes(uint32_t source, uint8_t length)
@@ -125,6 +138,13 @@ void main(void)
     send_source();
     sources[2] = sources[3];
     send_pair();
+    available = 0x97;
+    send_measured();
+    measured_sources[0] = sent[0];
+    measured_lengths[0] = lengths[0];
+    send_tagged();
+    measured_sources[1] = sent[0];
+    measured_lengths[1] = lengths[0];
     send_packet();
     sent[2] = send_block(0x9876fedcUL);
     send_event();
