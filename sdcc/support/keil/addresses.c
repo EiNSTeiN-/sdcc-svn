@@ -98,6 +98,17 @@ void send_pair(void)
     accept_source(0x81230000UL | (uint16_t)&queue[1].packet.low);
 }
 
+void send_packet(void)
+{
+    accept_bytes((uint32_t)&queue[1].packet, sizeof queue[1].packet);
+}
+
+uint32_t send_block(uint32_t value)
+{
+    accept_block(0x010000UL | (uint16_t)&queue[1].packet.low, 1, 0x8123);
+    return value;
+}
+
 void store_sources(uint32_t __idata *p)
 {
     p[0] = (uint32_t)&queue[1].packet;

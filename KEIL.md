@@ -331,7 +331,35 @@ uint32_t preserve_source(uint32_t value)
 
 The compiler chooses the direct argument load after register allocation. It can load DPTR, B and A as above and keep the saves and restores required for `value`. The simulator checks both the received address and the full 32-bit return.
 
-The short form needs a known XDATA symbol and a single-use unsigned long consumed immediately by a direct first-register argument, an ordinary return or an IDATA store. A constant high word over a zero-extended address can use the same path. Loaded pointers, signed extensions, intervening memory-space conversions and `__keil` register calls retain their existing handling.
+#### Passing an address with a constant length
+
+An interface that takes an integer address and a byte count can use the object for both arguments.
+
+```c
+void accept_bytes(uint32_t source, uint8_t length);
+
+void send_packet(void)
+{
+    accept_bytes((uint32_t)&queue[1].packet, sizeof queue[1].packet);
+}
+```
+
+With the large stack-auto flags above and `--keil-generic-pointers`, the [caller](sdcc/support/keil/addresses.c) first pushes a length of three as a single byte. The linker resolves the address when it sees the [definition of `queue`](sdcc/support/keil/address_owner.c).
+
+```asm
+mov   a,#0x03
+push  acc
+mov   dptr,#(_queue + 0x0005)
+mov   b,#0x01
+clr   a
+lcall _accept_bytes
+dec   sp
+ret
+```
+
+The caller takes 17 bytes. With `queue` at `0x42fc`, the callee receives `0x00014301UL` in A, B and DPTR and finds the length at `SP - 2` on entry. With ordinary SDCC pointers, use `0x010000UL | (uint16_t)&queue[1].packet` for the same integer format. The [`send_block` test](sdcc/support/keil/addresses.c) uses an explicit selector, pushes two constant arguments and preserves a live value across the call.
+
+The short form needs a known XDATA symbol and a single-use unsigned long. An ordinary return or IDATA store must use it immediately. For a direct call with the first argument in registers, the compiler can also load the address after consecutive literal arguments pushed on the internal stack. It leaves their order unchanged. A variable argument, an external stack push, an indirect call or a `__keil` register call keeps the usual handling. The same rules apply to a constant high word over a zero-extended address. Loaded pointers, signed extensions and intervening memory-space conversions retain their existing handling.
 
 #### Passing a placed XDATA address on the stack
 

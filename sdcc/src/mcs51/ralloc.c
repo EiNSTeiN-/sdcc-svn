@@ -3145,14 +3145,18 @@ c51SingleUnsigned (operand *op, unsigned size)
     bitVectnBitsOn (OP_DEFS (op)) == 1 && bitVectnBitsOn (OP_USES (op)) == 1;
 }
 
-/* Only the next use can consume a single-use unsigned long directly. Keep
-   integer operations and the C51 register calling convention on their
-   normal paths. */
+/* Only a direct use can consume a single-use unsigned long. A first
+   register argument may follow constant parameters on the internal
+   stack. Those pushes neither use the address nor change its value. */
 static bool
 c51PackedUse (iCode *def, bool argument)
 {
   iCode *use = def->next;
   operand *value = IC_RESULT (def);
+
+  if (argument && !options.useXstack)
+    while (use && !use->generated && use->op == IPUSH && use->parmPush && isOperandLiteral (IC_LEFT (use)))
+      use = use->next;
 
   if (!use || use->generated)
     return false;
@@ -3251,7 +3255,7 @@ c51PackedAddress (iCode *cast, bool argument)
 /* Keep register allocation independent of the short argument load.
    Freeing a register quartet earlier can make a different live value
    occupy it, adding a save and restore across the call. At this point
-   only replace adjacent, single-use temporaries. The existing call
+   only replace single-use address temporaries. The existing call
    masks and stack layout still cover every other live value. */
 static void
 c51PackAddressArguments (iCode *head)
@@ -3267,7 +3271,7 @@ c51PackAddressArguments (iCode *head)
       if (!IS_CAST_ICODE (ic) || !next || ic->generated || next->generated ||
           !c51SingleUnsigned (IC_RESULT (ic), 4) || OP_SYMBOL (IC_RESULT (ic))->remat)
         continue;
-      if (next->op != SEND &&
+      if (next->op != SEND && next->op != IPUSH &&
           ((next->op != '|' && next->op != '+') || !isOperandLiteral (IC_RIGHT (next))))
         continue;
 
@@ -3282,7 +3286,9 @@ c51PackAddressArguments (iCode *head)
       sym = OP_SYMBOL (result);
       sym->remat = sym->isspilt = 1;
       sym->rematiCode = ic;
-      if (next->op != SEND)
+      /* c51PackedAddress normalizes a constant upper word to OR.
+         SEND and IPUSH have no result. */
+      if (next->op == '|')
         OP_SYMBOL (IC_RESULT (next))->isspilt = 1;
     }
 }

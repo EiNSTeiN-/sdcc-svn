@@ -7,6 +7,9 @@ static volatile __xdata __at(0x5110) uint32_t packed[4];
 static volatile __xdata __at(0x5124) uint32_t selected[2];
 static volatile __xdata __at(0x5130) uint32_t sources[4];
 static volatile __xdata __at(0x5140) uint32_t preserved[2];
+static volatile __xdata __at(0x5150) uint32_t sent[3];
+static volatile __xdata __at(0x515c) uint8_t lengths[2];
+static volatile __xdata __at(0x515e) uint16_t target;
 static __idata __at(0xb0) uint32_t stored[2];
 static __idata __at(0xa0) Transfer transfer;
 static __idata __at(0xa8) uint32_t words[2];
@@ -14,6 +17,19 @@ static __idata __at(0xa8) uint32_t words[2];
 void accept_source(uint32_t source)
 {
     sources[3] = source;
+}
+
+void accept_bytes(uint32_t source, uint8_t length)
+{
+    sent[0] = source;
+    lengths[0] = length;
+}
+
+void accept_block(uint32_t source, uint8_t length, uint16_t destination)
+{
+    sent[1] = source;
+    lengths[1] = length;
+    target = destination;
 }
 
 void load_slot(uint16_t slot)
@@ -52,6 +68,8 @@ void main(void)
     send_source();
     sources[2] = sources[3];
     send_pair();
+    send_packet();
+    sent[2] = send_block(0x9876fedcUL);
     store_sources(stored);
     stop();
 }

@@ -1706,6 +1706,14 @@ def check_xdata_addresses(cwd, cc, sim, flags):
                 start = addr[name]
                 expect(bytes(code[start + i] for i in range(3)), bytes([0x90, low >> 8, low & 255]),
                        name + " loads the linked word into DPTR")
+            # A constant length goes onto the stack before the address is
+            # materialized. Check the instruction order as well as the result.
+            prefix = bytes.fromhex("74 03 c0 e0 90") + (base + 5).to_bytes(2, "big")
+            expect(bytes(code[addr["send_packet"] + i] for i in range(len(prefix))), prefix,
+                   "push sizeof packet, then load its relocated address")
+            block = bytes(code[i] for i in range(addr["send_block"], addr["store_sources"]))
+            prefix = bytes.fromhex("74 01 c0 e0 90") + (base + 7).to_bytes(2, "big")
+            expect(block.count(prefix), 1, "load the packed address after both stack parameters")
             if tag and "--no-peep" not in flags:
                 prefix = b"\x90" + (base + 5).to_bytes(2, "big") + bytes.fromhex("75 f0 01 e4")
                 jump = b"\x02" + addr["accept_source"].to_bytes(2, "big")
@@ -1717,6 +1725,7 @@ def check_xdata_addresses(cwd, cc, sim, flags):
                                   "dump /h xram 0x5120 0x5123 4", "dump /h xram 0x5124 0x512b 8",
                                   "dump /h iram 0xa0 0xa7 8", "dump /h iram 0xa8 0xaf 8",
                                   "dump /h xram 0x5130 0x513f 16", "dump /h xram 0x5140 0x5147 8",
+                                  "dump /h xram 0x5150 0x515f 16",
                                   "dump /h iram 0xb0 0xb7 8"])
         expected = b"".join(((base + i) & 0xffff).to_bytes(2, order)
                             for i in (5, 5, 0, 2, 7, 5 + 0x1234, 0, 7))
@@ -1735,6 +1744,10 @@ def check_xdata_addresses(cwd, cc, sim, flags):
         source = (tag << 16) | (base + 5)
         expect(dump(out, 0x5140, 8), (0x4387fe19).to_bytes(4, order) + source.to_bytes(4, order),
                "preserve the incoming value across the direct argument call")
+        sent = (source, 0x10000 | (base + 7), 0x9876fedc)
+        expect(dump(out, 0x5150, 16), b"".join(x.to_bytes(4, order) for x in sent) +
+               b"\x03\x01" + (0x8123).to_bytes(2, order),
+               "two packed addresses, live return value, lengths and destination")
         values = (source, base + 5, source, 0x81230000 | (base + 7))
         expect(dump(out, 0x5130, 16), b"".join(x.to_bytes(4, order) for x in values),
                "selector, explicit truncation, direct argument and constant high word")
