@@ -540,6 +540,42 @@ uint32_t send_field(uint32_t value)
 
 Here DPTR receives `0x4303`, the packed argument is `0x0001510aUL` and the caller preserves `value` across the call. The compiler follows a single-use address of a named object through constant offsets and an optional unsigned word cast. A runtime index or a pointer read from memory still requires evaluation.
 
+#### Passing a typed slot to a void XDATA parameter
+
+An interface that accepts any XDATA object can declare its destination as `volatile void __xdata *`. The [caller](sdcc/support/keil/addresses.c) can pass the address of a typed object directly.
+
+```c
+void accept_descriptor(volatile void __xdata *slot, uint32_t source);
+
+void send_descriptor(void)
+{
+    accept_descriptor(&addresses[0], (uint32_t)&queue[1].packet);
+}
+```
+
+With `-mmcs51 --model-large --stack-auto --fomit-frame-pointer --std-sdcc11 --opt-code-size --keil-active-bank --keil-data --keil-xdata-addresses`, the caller takes 27 bytes.
+
+```asm
+clr   a
+push  acc
+inc   a
+push  acc
+mov   a,#((_queue + 0x0005) >> 8)
+push  acc
+mov   a,#(_queue + 0x0005)
+push  acc
+mov   dptr,#_addresses
+lcall _accept_descriptor
+mov   a,sp
+add   a,#0xfc
+mov   sp,a
+ret
+```
+
+At the placements above, the four pushes carry `00 01 43 01` and DPTR receives `0x5100`. With `--keil-generic-pointers` in place of `--keil-data`, the pushes carry `01 43 01 00` and the caller takes 28 bytes. The [second call](sdcc/support/keil/addresses.c) uses `&addresses[3]` and a source with an explicit high word. The [tests](sdcc/support/keil/extended.py) link both calls with the queue at two different addresses and check the arguments at the receiver.
+
+The conversion from a typed XDATA pointer to a void XDATA pointer preserves the address. SDCC can still push the other argument directly when the destination is a single-use constant address. A conversion to a different address space, a pointer fetched from memory or an index computed at runtime falls outside this case.
+
 #### Keeping an XDATA address across a call
 
 A [caller](sdcc/support/keil/addresses.c) can name the packet before another function chooses its destination. The [owner](sdcc/support/keil/address_owner.c) supplies the placement, `reserve_slot` and `publish_slot`.

@@ -27,6 +27,8 @@ static volatile __xdata __at(0x51b5) uint8_t wrapped_high;
 static volatile __xdata __at(0x51c0) uint32_t measured_sources[2];
 static volatile __xdata __at(0x51c8) uint8_t measured_lengths[2];
 volatile __xdata __at(0x51ca) uint8_t available;
+static volatile __xdata __at(0x51d0) uint16_t descriptor_slots[2];
+static volatile __xdata __at(0x51d4) uint32_t descriptor_sources[2];
 static __idata __at(0xb0) uint32_t stored[2];
 static __idata __at(0xa0) Transfer transfer;
 static __idata __at(0xa8) uint32_t words[2];
@@ -91,6 +93,13 @@ void accept_field(volatile __xdata uint8_t *field, uint32_t source)
     arguments[1] = source;
 }
 
+void accept_descriptor(volatile void __xdata *slot, uint32_t source)
+{
+    uint8_t index = slot == &addresses[0] ? 0 : 1;
+    descriptor_slots[index] = (uint16_t)slot;
+    descriptor_sources[index] = source;
+}
+
 uint16_t reserve_slot(void)
 {
     return addresses[5];
@@ -152,6 +161,8 @@ void main(void)
     copy_status = copy_packet(0x96, 0x12c3fe42UL);
     send_slot();
     arguments[2] = send_field(0x884411efUL);
+    send_descriptor();
+    send_member();
     send_reserved();
     first_source = published_source;
     send_flagged();

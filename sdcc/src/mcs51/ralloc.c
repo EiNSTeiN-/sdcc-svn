@@ -3174,7 +3174,10 @@ c51ArgumentAddress (iCode *ic, operand *previous)
   if (!IS_ITEMP (result) || !OP_SYMBOL (result)->remat || OP_SYMBOL (result)->rematiCode != ic ||
       bitVectnBitsOn (OP_USES (result)) != 1)
     return false;
-  return IS_CAST_ICODE (ic) ? c51SingleUnsigned (result, 2) : IS_FARPTR (operandType (result));
+
+  /* A typed XDATA slot may be passed as void __xdata *. This cast
+     preserves the address and emits no code, just like &slot itself. */
+  return IS_FARPTR (operandType (result)) || (IS_CAST_ICODE (ic) && c51SingleUnsigned (result, 2));
 }
 
 /* The word returned in DPTR can stay there for the next direct call.

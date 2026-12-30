@@ -159,6 +159,16 @@ uint32_t send_field(uint32_t value)
     return value;
 }
 
+void send_descriptor(void)
+{
+    accept_descriptor(&addresses[0], (uint32_t)&queue[1].packet);
+}
+
+void send_member(void)
+{
+    accept_descriptor(&addresses[3], 0x010000UL | (uint16_t)&queue[1].packet.low);
+}
+
 void send_reserved(void)
 {
     uint32_t source = (uint32_t)&queue[1].packet;

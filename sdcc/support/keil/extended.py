@@ -1757,7 +1757,9 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
             expect(copy.count(b"\x90" + (base + 5).to_bytes(2, "big")), 1,
                    "load the address into DPTR when forwarding an incoming stack parameter")
             for name, end, offset in (("send_slot", "send_field", base + 5),
-                                      ("send_field", "send_reserved", 0x510a)):
+                                      ("send_field", "send_descriptor", 0x510a),
+                                      ("send_descriptor", "send_member", base + 5),
+                                      ("send_member", "send_reserved", base + 7)):
                 body = bytes(code[i] for i in range(addr[name], addr[end]))
                 pushes = b"".join(bytes([0x74, part, 0xc0, 0xe0]) for part in offset.to_bytes(2, order))
                 expect(body.count(pushes), 1, name + " pushes a linked address before a symbolic argument")
@@ -1811,6 +1813,7 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
                                   "dump /h xram 0x51a0 0x51af 16",
                                   "dump /h xram 0x51b0 0x51b5 6",
                                   "dump /h xram 0x51c0 0x51ca 11",
+                                  "dump /h xram 0x51d0 0x51db 12",
                                   "dump /h iram 0xb0 0xb7 8"])
         expected = b"".join(((base + i) & 0xffff).to_bytes(2, order)
                             for i in (5, 5, 0, 2, 7, 5 + 0x1234, 0, 7))
@@ -1856,6 +1859,9 @@ const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
         expect(dump(out, 0x51c0, 11), source.to_bytes(4, order) +
                (0x10000 | (base + 5)).to_bytes(4, order) + b"\x97\xe2\xe2",
                "pass each sampled length once even when the next call changes the source byte")
+        expect(dump(out, 0x51d0, 12), (0x5100).to_bytes(2, order) + (0x5106).to_bytes(2, order) +
+               source.to_bytes(4, order) + (0x10000 | (base + 7)).to_bytes(4, order),
+               "typed slots passed as void XDATA pointers alongside two relocated stack arguments")
         values = (source, base + 5, source, 0x81230000 | (base + 7))
         expect(dump(out, 0x5130, 16), b"".join(x.to_bytes(4, order) for x in values),
                "selector, explicit truncation, direct argument and constant high word")
