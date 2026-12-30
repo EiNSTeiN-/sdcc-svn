@@ -213,6 +213,53 @@ def check_pointer_stores(cwd, cc, sim, flags):
         expect((low, high), (0x2a, 0xa6), f"{space} guard bytes")
 
 
+def check_indirect_frames(cwd, cc, sim, flags):
+    """A store and reload can agree on the wrong address. Check the bus accesses too."""
+    run(cwd, cc, *flags, "-o", "app.ihx", HERE / "frame_cells.c")
+    addr = symbols(cwd)
+    expect((addr["cell"], addr["pair"]), (0xc0, 0xd4), "fixed IDATA placements")
+    out = simulate(cwd, sim, [f"break {addr['done']}", "step 30000",
+                              "dump /h iram 0xc0 0xc0 1", "dump /h iram 0xd4 0xd5 2",
+                              "dump /h xram 0x5c00 0x5c01 2"])
+    expect(dump(out, 0x5c00, 2), bytes([0x57, 1]), "stacked byte and word results")
+    expect(dump(out, 0xc0, 1), bytes([0x57]), "byte at its declared IDATA address")
+    order = "big" if "--keil-data" in flags else "little"
+    expect(dump(out, 0xd4, 2), (0x5183).to_bytes(2, order), "word at its declared IDATA address")
+    events = [("write", 0xc0), ("read", 0xc0), ("write", 0xd4), ("write", 0xd5),
+              ("read", 0xd4), ("read", 0xd5)]
+    guards = [*range(0xb8, 0xc0), *range(0xcc, 0xd4)]
+    check_events(cwd, sim, addr["before"], addr["done"], events, guards, space="iram")
+
+    if "--model-large" in flags and "--stack-auto" in flags:
+        from extended import registers, execute
+        for cell in (0, 1):
+            opts = [*flags, "--keil-active-bank", "--nostdlib", f"-DCELL={cell}"]
+            addr = compile_objects(cwd, cc, opts, ("frame_bank",))
+            for bank in range(4):
+                initial, setup = registers(bank, addr["stop"], {})
+                setup += ["set mem sfr 0x82 0x9b", "set mem iram 0xf6 0x28"]
+                expected = bytearray(initial)
+                expected[cell] = 0x9b
+                out, _ = execute(cwd, sim, setup, addr["capture"], addr["stop"], bank, expected,
+                                 ["dump /h iram 0x72 0x73 2", "dump /h iram 0xf6 0xf6 1"])
+                expect(dump(out, 0x72, 2), bytes([initial[cell], 0x9b]), "saved byte and parameter")
+                expect(dump(out, 0, 32)[cell], 0x9b, "fixed register byte after store")
+                expect(dump(out, 0xf6, 1), bytes([0x28]), "untouched upper IDATA")
+
+    if "--model-small" in flags and "--stack-auto" in flags:
+        from extended import registers, execute
+        addr = compile_objects(cwd, cc, [*flags, "--xstack", "--nostdlib"], ("frame_page",))
+        initial, setup = registers(0, addr["stop"], {})
+        setup += ["set mem sfr 0xa0 0x12", "set mem sfr 0x82 0x57", "set mem iram 0x35 0x40",
+                  "set mem xram 0x12bf 0x3a 0xd6 0x4b"]
+        out, _ = execute(cwd, sim, setup, addr["save_byte"], addr["stop"], 0, initial,
+                         ["dump /h xram 0x12bf 0x12c1 3", "dump /h xram 0x1240 0x1240 1",
+                          "dump /h iram 0x35 0x35 1"])
+        expect(dump(out, 0x12bf, 3), bytes.fromhex("3a 57 4b"), "PDATA byte and guards")
+        expect(dump(out, 0x1240, 1), bytes([0x57]), "external stack local")
+        expect(dump(out, 0x35, 1), bytes([0x40]), "restored external stack pointer")
+
+
 def check_stable_stack(cwd, cc, sim, flags):
     """Check offsets through real C pointers, including nested and sibling blocks."""
     run(cwd, cc, *flags, "--keil-stable-stack", "-o", "app.ihx", HERE / "stack.c")
@@ -594,8 +641,10 @@ def main():
                         check_literal_pointers(cwd, args.cc, args.sim, flags)
                         check_stack_arguments(cwd, args.cc, args.sim, flags)
                         check_pointer_stores(cwd, args.cc, args.sim, flags)
+                        check_indirect_frames(cwd, args.cc, args.sim, flags)
                     check_stack_arguments(cwd, args.cc, args.sim, flags, mode)
                     check_pointer_stores(cwd, args.cc, args.sim, [*flags, mode])
+                    check_indirect_frames(cwd, args.cc, args.sim, [*flags, mode])
                     check_iram_addresses(cwd, args.cc, args.sim, [*flags, mode])
                     check_code_addresses(cwd, args.cc, args.sim, [*flags, mode])
                     check_xdata_addresses(cwd, args.cc, args.sim, [*flags, mode])

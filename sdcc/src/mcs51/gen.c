@@ -369,6 +369,22 @@ showR0R1status(iCode * ic)
 }
 #endif
 
+/* R0 and R1 in each register bank also have fixed byte addresses.
+   Loading the address into the register it names loses the value.
+   The direct and indirect address spaces coincide in these banks. */
+static int
+fixedPointerRegister (symbol *sym)
+{
+  unsigned addr;
+
+  if (sym->onStack || !SPEC_ABSA (sym->etype) ||
+      (SPEC_SCLS (sym->etype) != S_DATA && SPEC_SCLS (sym->etype) != S_IDATA) ||
+      getSize (sym->type) != 1)
+    return -1;
+  addr = SPEC_ADDR (sym->etype);
+  return addr < 0x20 && (addr & 7) < 2 ? (int)(addr & 7) : -1;
+}
+
 /*-----------------------------------------------------------------*/
 /* getFreePtr - returns r0 or r1 whichever is free or can be pushed */
 /*-----------------------------------------------------------------*/
@@ -392,6 +408,12 @@ getFreePtr (iCode * ic, asmop * aop, bool result)
 
   r0ou = bitVectBitValue (ic->rMask, R0_IDX);
   r1ou = bitVectBitValue (ic->rMask, R1_IDX);
+
+  /* When copying a fixed R0 byte to the stack, forming the destination
+     address in R0 would overwrite the source before the MOV. */
+  if (!r0iu && !r0ou && !r1iu && !r1ou && ic->op == '=' &&
+      IS_TRUE_SYMOP (IC_RIGHT (ic)) && fixedPointerRegister (OP_SYMBOL (IC_RIGHT (ic))) == 0)
+    r0iu = true;
 
   /* if no usage of r0 then return it */
   if (!r0iu && !r0ou)
@@ -655,14 +677,15 @@ aopPtrForSym (symbol * sym, bool accuse, int offset, asmop * aop, iCode * ic)
   if (sym->onStack)
     {
       dbuf_printf (&tmpBuf, "%s", SYM_BP (sym));
+      offset += stackoffset (sym);
     }
   else
     {
+      /* IDATA and PDATA symbols also use R0 or R1. Their addresses
+         are independent of the frame size and any outstanding pushes. */
       dbuf_printf (&tmpBuf, "#%s", sym->rname);
     }
   base = dbuf_detach_c_str (&tmpBuf);
-
-  offset += stackoffset (sym);
 
   if (abs (offset) >= 248)
     werrorfl (ic->filename, ic->lineno, W_LIT_OVERFLOW);
@@ -710,6 +733,7 @@ aopForSym (iCode * ic, symbol * sym, bool result)
   asmop *aop;
   memmap *space;
   bool accuse = leftRightUseAcc (ic) || _G.accInUse;
+  bool pointerByte;
 
   wassertl (ic != NULL, "Got a null iCode");
   wassertl (sym != NULL, "Got a null symbol");
@@ -731,10 +755,10 @@ aopForSym (iCode * ic, symbol * sym, bool result)
       return aop;
     }
 
-  /* assign depending on the storage class */
-  /* if it is on the stack or indirectly addressable */
-  /* space we need to assign either r0 or r1 to it   */
-  if (sym->onStack || sym->iaccess)
+  pointerByte = sym->iaccess && fixedPointerRegister (sym) >= 0;
+
+  /* Stack and indirect operands need an R0 or R1 pointer. */
+  if (sym->onStack || (sym->iaccess && !pointerByte))
     {
       sym->aop = aop = newAsmop (0);
       aop->aopu.aop_ptr = getFreePtr (ic, aop, result);
@@ -762,7 +786,7 @@ aopForSym (iCode * ic, symbol * sym, bool result)
       return aop;
     }
   /* if it is in direct space */
-  if (IN_DIRSPACE (space))
+  if (IN_DIRSPACE (space) || pointerByte)
     {
       //printf("aopForSym, using AOP_DIR for %s (%x)\n", sym->name, sym);
       //printTypeChainRaw(sym->type, NULL);

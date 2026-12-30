@@ -1,6 +1,6 @@
 # Keil C51 support for the SDCC 8051 compiler
 
-Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com/mjagdis-imports/sdcc-svn/commit/6efc37c8f), the revision used by the reference toolchain. The ABI and placement features are opt-in. All layouts support [anonymous structure initializers](#initializing-an-anonymous-structure-in-a-union). The MCS-51 code generator [restores borrowed pointers](#preserving-live-pointers-across-an-indirect-store) in all data layouts. The linker also corrects the [page check for short transfers](#page-local-calls) in ordinary links. The compiler still emits ASxxxx XH3 objects.
+Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com/mjagdis-imports/sdcc-svn/commit/6efc37c8f), the revision used by the reference toolchain. The ABI and placement features are opt-in. All layouts support [anonymous structure initializers](#initializing-an-anonymous-structure-in-a-union). The MCS-51 code generator [keeps fixed cells at their declared addresses](#fixed-cells-in-functions-with-stack-frames) and [restores borrowed pointers](#preserving-live-pointers-across-an-indirect-store) in all data layouts. The linker also corrects the [page check for short transfers](#page-local-calls) in ordinary links. The compiler still emits ASxxxx XH3 objects.
 
 ## Roadmap
 
@@ -2571,6 +2571,43 @@ Include all interrupt paths and fixed allocations in the link. Check external as
 ### Register banks and stack frames
 
 The frame pointer is a DATA object even when locals use the stack. In the small model with `--stack-auto` and a frame pointer, the [combined example](sdcc/support/keil/combined.c) places `_bp` at 08h by default. That is also R0 of register bank 1. An IDATA store starting at 05h can overwrite it on its fourth byte. In this example `--keil-overlays` reserves 00h through 1fh and moves `_bp` to 20h. To keep ordinary DATA outside the bit-addressable area as well, use `--data-loc 0x30`. Check the map for `_bp`, absolute objects and the stack before exercising register aliases.
+
+### Fixed cells in functions with stack frames
+
+A named IDATA or PDATA object keeps its own address while a function allocates locals or pushes arguments. This applies in all MCS-51 builds, including `--stack-auto --fomit-frame-pointer`. The correction is independent of `--keil-iram-addresses`, which controls conversions to integer addresses.
+
+```c
+volatile __idata __at(0xc0) uint8_t cell;
+
+uint8_t save_byte(uint8_t value)
+{
+    volatile uint8_t held = value;
+    cell = held;
+    return cell;
+}
+```
+
+With `-mmcs51 --model-large --stack-auto --fomit-frame-pointer --std-sdcc11 --opt-code-size` the [byte and word test](sdcc/support/keil/frame_cells.c) emits this code for the byte.
+
+```asm
+_save_byte:
+    inc  sp
+    mov  r7,dpl
+    mov  r0,sp
+    mov  @r0,ar7
+    mov  r0,sp
+    mov  r1,#_cell
+    mov  a,@r0
+    mov  @r1,a
+    mov  r0,#_cell
+    mov  dpl,@r0
+    dec  sp
+    ret
+```
+
+R0 first addresses the local through SP. The store uses R1 at c0h and the final read uses R0 at c0h. Older builds could subtract the one-byte frame size from both symbol loads, so the function returned the expected value while writing bfh. The tests watch actual accesses and check a word in a four-byte frame too. With `--xstack`, the [paged test](sdcc/support/keil/frame_page.c) keeps the stack local at 1240h and accesses the PDATA object at 12c0h using `MOVX`.
+
+The [register-byte test](sdcc/support/keil/frame_bank.c) copies a fixed byte through an eleven-byte frame. For a one-byte object at a physical R0 or R1 location in any register bank, directly addressing that byte avoids loading its own address into it. For instance, with `-DCELL=1`, `MOV @R0,_cell` saves the original byte at 01h. With `-DCELL=0`, the compiler chooses R1 for the stack destination when both pointer registers are free. The object keeps its declared pointer type. This does not reserve a register for the duration of a function. Keep bank selection and the lifetime of overlapping register values explicit.
 
 ### Preserving live pointers across an indirect store
 
