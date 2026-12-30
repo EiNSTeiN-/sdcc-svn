@@ -3,6 +3,27 @@
 extern volatile __xdata Message queue[2];
 extern volatile __xdata uint16_t addresses[8];
 
+#ifdef __SDCC_KEIL_XDATA_ADDRESSES
+/* Keep the same low word in a CODE table and in the startup copy. */
+const __code uint32_t packet_table[] = {
+    0x010000UL | (uint16_t)&queue[1].packet,
+    (uint16_t)queue | 0xa5d30000UL,
+    ((uint32_t)0x126a << 16) + (uint16_t)&queue[1].packet.low,
+    (uint32_t)(uint16_t)&queue[1].packet,
+    (uint32_t)&queue[1].packet
+};
+const __code uint16_t packet_words[] = {
+    (uint16_t)&queue[1].packet, (uint16_t)queue
+};
+const __code uint32_t packet_bases[] = {
+    (uint32_t)queue, (uint16_t)&queue[1].packet.low
+};
+__xdata uint32_t startup_packets[] = {
+    0x010000UL | (uint16_t)&queue[1].packet,
+    (uint32_t)(uint16_t)&queue[1].packet.low
+};
+#endif
+
 static volatile __xdata uint8_t *volatile __xdata __at(0x5120) cursor;
 static volatile __xdata __at(0x5122) uint8_t next;
 static volatile __xdata __at(0x5123) uint8_t observed;

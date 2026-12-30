@@ -238,7 +238,7 @@ An explicit `(uint16_t)&bytes[0]` keeps only the address. If an existing helper 
 
 [The conversion tests](sdcc/support/keil/constants.c) cover literals, propagated values, runtime inputs, separate definitions, CODE records and XDATA initializers. A PDATA address uses the low byte of its symbol on the selected page. For a PDATA member at offset c2h the generic bytes are `fe 00 c2`, even when the linked symbol has a nonzero page byte. Returning `&window[1]` from a generic-pointer function with `window` linked at 12c1h loads DPL with c2h, DPH with zero and B with feh. A local read through the same known pointer can use `MOV R0,#(_window + 1)` and `MOVX A,@R0` with the page already selected. CODE addresses carry ffh. These rules apply to object pointers. Preserve the declared width and calling convention of callbacks.
 
-For static initializers, use a single cast of a named object address, array name or element address. SDCC can still reject nested casts and pointer arithmetic as nonconstant in that context. Keep a separate encoding for builds without `__SDCC_KEIL_GENERIC_POINTERS` if the receiving interface requires C51 bytes.
+A single cast works for a named object address, array name or element address in a C51 static initializer. See [static XDATA address initializers](#static-xdata-address-initializers) for unsigned address words, explicit upper words and ordinary pointer layouts.
 
 ### Symbolic XDATA word addresses
 
@@ -287,6 +287,45 @@ ljmp  _load_slot
 The linker sets both DPTR operands to `0x4301`. Relinking the same caller with the array at `0xfff8` gives `0xfffd`. No packet byte is read to form the address. The simulator checks both placements, a runtime subscript, unsigned wraparound, repeated volatile pointer accesses and the final read through that pointer.
 
 This option lets the register allocator recreate a known XDATA symbol plus a constant offset at each use after conversion to an unsigned 16-bit word. It requires a temporary with one definition whose own address has not been taken. Stack addresses, runtime pointer loads and conversions through other address spaces retain the usual code generation. The option leaves the calling convention, pointer tags, data order and libraries unchanged. It can be enabled for a single translation unit in any of the three layouts. Recheck code placement when adopting it.
+
+#### Static XDATA address initializers
+
+With `--keil-xdata-addresses`, a CODE table or an XDATA startup initializer can refer to an object defined in another translation unit. The compiler defines `__SDCC_KEIL_XDATA_ADDRESSES` as 1. Use `__SDCC_KEIL_GENERIC_POINTERS` separately to test the pointer layout.
+
+```c
+extern volatile __xdata Message queue[2];
+
+const __code uint16_t packet_words[] = {
+    (uint16_t)&queue[1].packet, (uint16_t)queue
+};
+const __code uint32_t packet_table[] = {
+    (uint32_t)&queue[1].packet,
+    (uint16_t)&queue[1].packet,
+    0x010000UL | (uint16_t)&queue[1].packet
+};
+__xdata uint32_t startup_packets[] = {
+    0x010000UL | (uint16_t)&queue[1].packet,
+    (uint32_t)(uint16_t)&queue[1].packet.low
+};
+```
+
+With the owner at `0x42fc`, the first packet word is `0x4301`. The direct 32-bit cast uses the selected pointer layout. The explicit 16-bit cast discards the selector before widening, including when the destination supplies the widening implicitly. The final table entry supplies a fixed upper word for interfaces that always expect a C51 XDATA selector.
+
+| Flags in addition to `--keil-xdata-addresses` | Direct cast | Word cast | Explicit upper word |
+| --- | --- | --- | --- |
+| None | `01 43 00 00` | `01 43 00 00` | `01 43 01 00` |
+| `--keil-generic-pointers` | `01 43 01 00` | `01 43 00 00` | `01 43 01 00` |
+| `--keil-data` | `00 01 43 01` | `00 00 43 01` | `00 01 43 01` |
+
+The assembler emits two address relocations per entry. In the ordinary layout the last entry has the following form, with equivalent parentheses on the field offset.
+
+```asm
+.byte (_queue + 5), ((_queue + 5) >> 8), #0x01, #0x00
+```
+
+Link the [owner](sdcc/support/keil/address_owner.c) into every image that uses the table, including standalone test programs. Moving it to `0xfff8` relocates the packet to `0xfffd` and its low byte field to `0xffff`. The [test](sdcc/support/keil/extended.py) checks CODE bytes and the startup copy in XDATA at both placements.
+
+Use a named XDATA object, an array name, a fixed subscript or a member with a known offset. A 32-bit unsigned expression may combine the unsigned 16-bit address with a constant upper word using `|` or `+` in either order. The constant must have all sixteen low bits clear. Loaded pointers, runtime indices, signed extension, masking the address and carrying into the high word require runtime code.
 
 #### Passing a packed XDATA address as an integer
 

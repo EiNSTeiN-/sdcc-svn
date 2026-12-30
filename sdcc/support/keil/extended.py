@@ -1092,7 +1092,7 @@ const uint8_t *echo(const uint8_t *p) { return p; }
         return b"".join(n.to_bytes(size, endian) for n in items)
 
     for name, block in (("locations", packed(values, 3, "big")),
-                        ("numbers", packed(values + [0x0145c1, 0xfe00c1, 0xff6afe])),
+                        ("numbers", packed(values + [0x0145c1, 0xfe00c1, 0xff6afe, 0x45c2, 0xc2, 0x6aff])),
                         ("words", packed([0x45c2, 0xc2], 2))):
         expect(bytes(data[addr[name]+i] for i in range(len(block))), block, name + " in CODE")
     checks = {addr["startup"]: packed([values[0], values[2]]),
@@ -1666,6 +1666,22 @@ __bit matches_saved(register volatile uint8_t first, register volatile uint8_t s
 def check_xdata_addresses(cwd, cc, sim, flags):
     # Relink one caller with two ordinary owners. Cross a page in one
     # build and exercise the very last XDATA byte in the other.
+    if "--model-large" in flags and "--stack-auto" in flags and "--no-peep" not in flags:
+        # No relocation can read a pointer, evaluate a runtime index, or
+        # account for a carry from the address into a constant high word.
+        bad = cwd / "bad_address.c"
+        bad.write_text("""#include <stdint.h>
+extern __xdata uint8_t bytes[8];
+extern __xdata uint8_t *cursor;
+extern volatile uint8_t index;
+const uint32_t __code loaded = 0x10000UL | (uint16_t)&cursor[1];
+const uint32_t __code indexed = 0x10000UL | (uint16_t)&bytes[index];
+const uint32_t __code overlap = 0x10001UL | (uint16_t)&bytes[1];
+const uint32_t __code carry = 0x10001UL + (uint16_t)&bytes[1];
+const uint32_t __code signed_word = 0x10000UL | (int16_t)&bytes[1];
+""")
+        msg = run(cwd, cc, *flags, "--keil-xdata-addresses", "-c", bad.name, reject=True)
+        expect(msg.count("error 2:"), 5, "reject non-constant and overlapping packed initializers")
     run(cwd, cc, *flags, "--keil-xdata-addresses", "-c", HERE / "addresses.c")
     if "--model-large" in flags and "--stack-auto" in flags and "--no-peep" not in flags:
         asm = (cwd / "addresses.asm").read_text().split("_select_packet:")[1].split("_probe_fields:")[0]
@@ -1694,8 +1710,19 @@ def check_xdata_addresses(cwd, cc, sim, flags):
         run(cwd, cc, *flags, "-o", "app.ihx", "address_owner.rel", "addresses.rel")
         addr = symbols(cwd)
         expect(addr["queue"], base, "XDATA owner placement")
+        code = image(cwd)
+        table = (0x10000 | (base + 5), 0xa5d30000 | base, 0x126a0000 + base + 7,
+                 base + 5, (tag << 16) | (base + 5))
+        expect(bytes(code[addr["packet_table"] + i] for i in range(20)),
+               b"".join(x.to_bytes(4, order) for x in table),
+               "relocated CODE words with explicit high words, zero extension and pointer tags")
+        expect(bytes(code[addr["packet_words"] + i] for i in range(4)),
+               (base + 5).to_bytes(2, order) + base.to_bytes(2, order),
+               "word table starting with a member address")
+        expect(bytes(code[addr["packet_bases"] + i] for i in range(8)),
+               ((tag << 16) | base).to_bytes(4, order) + (base + 7).to_bytes(4, order),
+               "an array name converts directly and an explicit word cast drops the selector")
         if "--model-large" in flags and "--stack-auto" in flags:
-            code = image(cwd)
             for name, low, high in (("packet_address", base + 5, 0x126a), ("queue_address", base, 0xa5d3)):
                 start = addr[name]
                 expect(bytes(code[start + i] for i in range(9)),
@@ -1728,7 +1755,9 @@ def check_xdata_addresses(cwd, cc, sim, flags):
                 for name, tail in (("packet_source", b"\x22"), ("send_source", jump)):
                     expect(bytes(code[addr[name] + i] for i in range(len(prefix + tail))), prefix + tail,
                            name + " uses the same DPTR, B and A for a packed argument and return")
+        startup = addr["startup_packets"]
         out = simulate(cwd, sim, [f"break {addr['stop']}", "step 50000",
+                                  f"dump /h xram {startup} {startup + 7} 8",
                                   "dump /h xram 0x5100 0x510f 16", "dump /h xram 0x5110 0x511f 16",
                                   "dump /h xram 0x5120 0x5123 4", "dump /h xram 0x5124 0x512b 8",
                                   "dump /h iram 0xa0 0xa7 8", "dump /h iram 0xa8 0xaf 8",
@@ -1739,6 +1768,8 @@ def check_xdata_addresses(cwd, cc, sim, flags):
                                   "dump /h iram 0xb0 0xb7 8"])
         expected = b"".join(((base + i) & 0xffff).to_bytes(2, order)
                             for i in (5, 5, 0, 2, 7, 5 + 0x1234, 0, 7))
+        expect(dump(out, startup, 8), table[0].to_bytes(4, order) + (base + 7).to_bytes(4, order),
+               "XDATA initialization follows the same two relocations")
         expect(dump(out, 0x5100, 16), expected, "XDATA address words")
         signed = base + 5 if base + 5 < 0x8000 else base + 5 - 0x10000
         packed = (0x126a0000 + base + 5, 0xa5d30000 | base, 0x12340001 + base + 7, 0x65430000 + signed)

@@ -260,6 +260,9 @@ _mcs51_finaliseOptions (void)
       addSet (&preArgvSet, Safe_strdup ("-D__SDCC_KEIL_GENERIC_POINTERS=1"));
     }
 
+  if (options.keil_xdata_addresses)
+    addSet (&preArgvSet, Safe_strdup ("-D__SDCC_KEIL_XDATA_ADDRESSES=1"));
+
   if (options.noXinitOpt)
     port->genXINIT=0;
 

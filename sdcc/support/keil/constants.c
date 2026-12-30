@@ -22,7 +22,8 @@ const uint32_t __code numbers[] = {
     (uint32_t)&bytes[1], (uint32_t)&window[1], (uint32_t)&fields.b,
     (uint32_t)&lookup[1], (uint32_t)&direct, (uint32_t)&internal,
     (uint32_t)(pageptr)0xc2, (uint32_t)(xptr)0, (uint32_t)(generic)0,
-    (uint32_t)bytes, (uint32_t)window, (uint32_t)lookup
+    (uint32_t)bytes, (uint32_t)window, (uint32_t)lookup,
+    (uint16_t)&bytes[1], (uint16_t)&window[1], (uint16_t)&lookup[1]
 };
 uint32_t __xdata startup[] = { (uint32_t)&bytes[1], (uint32_t)&fields.b };
 const uint16_t __code words[] = { (uint16_t)&bytes[1], (uint16_t)&window[1] };
