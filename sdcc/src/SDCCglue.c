@@ -949,6 +949,61 @@ keilWordCast (ast *expr)
   return IS_CAST_OP (expr) && IS_INT (expr->ftype) && IS_UNSIGNED (expr->ftype) && getSize (expr->ftype) == 2;
 }
 
+/* Walk fixed array and member offsets back to a storage object.
+   A pointer loaded at run time cannot supply a link-time address. */
+static ast *
+keilAddressBase (ast *base)
+{
+  while (IS_AST_OP (base))
+    {
+      if (IS_ARRAY_OP (base) && IS_ARRAY (base->left->ftype) && IS_AST_LIT_VALUE (base->right))
+        base = base->left;
+      else if (base->opval.op == PTR_OP && IS_ADDRESS_OF_OP (base->left))
+        base = base->left->left;
+      else if (base->opval.op == '.')
+        base = base->left;
+      else
+        return NULL;
+    }
+
+  if (!IS_AST_SYM_VALUE (base) ||
+      (AST_SYMBOL (base)->level && !IS_STATIC (base->etype) && !IS_EXTERN (base->etype)))
+    return NULL;
+  return base;
+}
+
+/* The explicit unsigned byte or word cast keeps just the internal
+   RAM address. In the C51 layout a direct wide cast has tag zero too. */
+static ast *
+keilIramAddress (sym_link *type, ast *expr)
+{
+  ast *base;
+
+  if (!options.keil_iram_addresses || !IS_CAST_OP (expr) || !IS_UNSIGNED (type) ||
+      (!IS_CHAR (type) && !IS_INT (type)) || getSize (type) > 4)
+    return NULL;
+
+  while (IS_CAST_OP (expr))
+    {
+      sym_link *cast = expr->ftype;
+      if (!IS_UNSIGNED (cast) || (!IS_CHAR (cast) && !IS_INT (cast)) || getSize (cast) > getSize (type))
+        return NULL;
+      type = cast;
+      expr = expr->right;
+    }
+  if (!options.keil_gptr && getSize (type) > 2)
+    return NULL;
+
+  if (IS_ADDRESS_OF_OP (expr) && IS_IRAM_PTR (expr->ftype))
+    base = keilAddressBase (expr->left);
+  else if (IS_AST_SYM_VALUE (expr) && IS_ARRAY (expr->ftype))
+    base = keilAddressBase (expr);
+  else
+    return NULL;
+
+  return base && (SPEC_SCLS (base->etype) == S_DATA || SPEC_SCLS (base->etype) == S_IDATA) ? expr : NULL;
+}
+
 /* Look through a zero extension and an optional, disjoint high word.
    The explicit unsigned word cast drops any pointer tag, even in a C51
    pointer build. Leave ordinary pointer initializers on their usual path. */
@@ -995,24 +1050,10 @@ keilAddressWord (sym_link *type, ast *expr, unsigned long *upper)
   else
     return NULL;
 
-  /* An array subscript or a member can also be relative to a loaded
-     pointer. Only walk fixed offsets back to an actual storage object. */
-  while (IS_AST_OP (base))
-    {
-      if (IS_ARRAY_OP (base) && IS_ARRAY (base->left->ftype) && IS_AST_LIT_VALUE (base->right))
-        base = base->left;
-      else if (base->opval.op == PTR_OP && IS_ADDRESS_OF_OP (base->left))
-        base = base->left->left;
-      else if (base->opval.op == '.')
-        base = base->left;
-      else
-        return NULL;
-    }
-
-  if (!IS_AST_SYM_VALUE (base) ||
+  base = keilAddressBase (base);
+  if (!base ||
       !((options.keil_xdata_addresses && SPEC_SCLS (base->etype) == S_XDATA) ||
-        (options.keil_code_addresses && SPEC_SCLS (base->etype) == S_CODE && keilWordCast (expr))) ||
-      (AST_SYMBOL (base)->level && !IS_STATIC (base->etype) && !IS_EXTERN (base->etype)))
+        (options.keil_code_addresses && SPEC_SCLS (base->etype) == S_CODE && keilWordCast (expr))))
     return NULL;
   if (upper)
     *upper = bits;
@@ -1026,7 +1067,7 @@ void
 printIvalType (symbol * sym, sym_link * type, initList * ilist, struct dbuf_s *oBuf)
 {
   value *val;
-  ast *expr, *word;
+  ast *expr, *word, *iram;
   unsigned long ulVal = 0, upper = 0;
 
   /* if initList is deep */
@@ -1036,7 +1077,8 @@ printIvalType (symbol * sym, sym_link * type, initList * ilist, struct dbuf_s *o
   /* list2val looks past a cast and can return the array itself.
      Resolve its address just as for an explicit &array[0]. */
   expr = ilist && ilist->type == INIT_NODE ? ilist->init.node : NULL;
-  word = expr ? keilAddressWord (type, expr, &upper) : NULL;
+  iram = expr ? keilIramAddress (type, expr) : NULL;
+  word = iram ? iram : (expr ? keilAddressWord (type, expr, &upper) : NULL);
   if (word || !(val = list2val (ilist, FALSE)) ||
       (options.keil_gptr && IS_INT (type) && IS_ARRAY (val->type) && IS_CAST_OP (expr)))
     {
@@ -1044,7 +1086,9 @@ printIvalType (symbol * sym, sym_link * type, initList * ilist, struct dbuf_s *o
         {
           int i, size = getSize (type), le = port->little_endian, top = (options.model == MODEL_FLAT24) ? 3 : 2;
           int tag = -1;
-          if (options.keil_gptr && IS_SMALL_PTR (val->type))
+          if (iram)
+            top = 1;
+          else if (options.keil_gptr && IS_SMALL_PTR (val->type))
             top = getSize (val->type);
           if (!word && keilPackedPointer (type, val->type) && !keilWordCast (expr))
             tag = pointerTypeToGPByte (DCL_TYPE (val->type), val->name, sym->name);
@@ -1552,6 +1596,7 @@ printIvalArray (symbol * sym, sym_link * type, initList * ilist, struct dbuf_s *
       if ((IS_CHAR (type->next) || IS_INT (type->next)) && ilist->type == INIT_DEEP &&
           ilist->init.deep && ilist->init.deep->type == INIT_NODE &&
           !(options.keil_gptr && IS_INT (type->next) && IS_CAST_OP (ilist->init.deep->init.node)) &&
+          !keilIramAddress (type->next, ilist->init.deep->init.node) &&
           !keilAddressWord (type->next, ilist->init.deep->init.node, NULL))
         {
           val = list2val (ilist->init.deep, TRUE);

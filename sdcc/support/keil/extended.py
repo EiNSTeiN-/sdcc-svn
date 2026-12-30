@@ -2016,3 +2016,63 @@ const uint32_t __code routine = 0xff0000UL | (uint16_t)&callback;
             expected = (0x5401).to_bytes(2, order) + words(tagged + 31, tagged + 16, 0x1336597c)
             expect(dump(out, 0x5b20, 16), expected + b"\x47\x48",
                    "XDATA slot, CODE arguments, adjusted offset, page and return byte")
+
+
+def check_iram_addresses(cwd, cc, sim, flags):
+    """Relink a caller twice. The owner uses the same ABI without the address option."""
+    opts = list(flags)
+    if "--stack-auto" in flags:
+        opts.append("--keil-active-bank")
+    if "--model-large" in flags and "--stack-auto" in flags and "--no-peep" not in flags:
+        bad = cwd / "bad_iram.c"
+        bad.write_text("""#include <stdint.h>
+extern volatile __idata uint8_t cells[8];
+extern volatile __idata uint8_t *cursor;
+extern volatile uint8_t index;
+extern volatile __pdata uint8_t page[4];
+const __code uint32_t loaded = (uint32_t)(uint8_t)&cursor[1];
+const __code uint32_t dynamic = (uint32_t)(uint8_t)&cells[index];
+const __code uint32_t read_cell = (uint32_t)(uint8_t)cells[2];
+const __code uint32_t signed_byte = (uint32_t)(int8_t)&cells[3];
+const __code uint32_t paged = (uint32_t)(uint8_t)&page[1];
+""")
+        msg = run(cwd, cc, *opts, "--keil-iram-addresses", "-c", bad.name, reject=True)
+        expect(msg.count("error 2:"), 5, "reject nonconstant and unsupported IRAM initializers")
+    run(cwd, cc, *opts, "--keil-iram-addresses", "-c", HERE / "iram.c")
+    obj = (cwd / "iram.rel").read_text()
+    for name in ("ring", "count"):
+        expect(obj.count(f"S _{name} Ref"), 1, f"external owner of {name}")
+    order = "big" if "--keil-data" in flags else "little"
+    for count, ring in ((0x48, 0x91), (0x55, 0xf8)):
+        run(cwd, cc, *opts, f"-DCOUNT={count}", f"-DRING={ring}", "-c", HERE / "iram_owner.c")
+        run(cwd, cc, *opts, "-o", "app.ihx", "iram_owner.rel", "iram.rel")
+        addr = symbols(cwd)
+        expect([addr[k] for k in ("count", "ring", "status")], [count, ring, 0x3e], "IRAM owners")
+        code = image(cwd)
+
+        def at(name, size):
+            return bytes(code[addr[name] + i] for i in range(size))
+
+        expect(at("slots", 2), bytes([count, ring + 2]), "DATA and IDATA address bytes")
+        expect(at("offsets", 4), (ring + 7).to_bytes(2, order) + count.to_bytes(2, order),
+               "zero-extended address words")
+        expect(at("records", 8), (ring + 3).to_bytes(4, order) + count.to_bytes(4, order),
+               "zero-extended address records")
+        if "--model-large" in flags and "--stack-auto" in flags:
+            expect(at("read_last", 3), bytes([0x75, 0x82, ring + 7]), "single-byte call argument")
+            expect(at("first", 6), bytes.fromhex("90 00 3e e4 f5 f0"), "placed DATA address")
+            expect(at("last", 8), bytes([0x75, 0x82, ring + 7, 0xe4, 0xf5, 0x83, 0xf5, 0xf0]),
+                   "IDATA byte relocation and zero extension")
+        start = addr["initial"]
+        out = simulate(cwd, sim, [f"break {addr['done']}", "step 60000",
+                                  f"dump /h xram {start} {start + 7} 8", "dump /h xram 0x5a00 0x5a0e 15"])
+        expect(dump(out, start, 8), count.to_bytes(4, order) + (ring + 7).to_bytes(4, order),
+               "IRAM startup relocations")
+        expect(dump(out, 0x5a00, 15), bytes.fromhex("ab 15 01 01 01 01 01 01 00 00 00 01 01 01 01"),
+               "typed pointer, byte, word, wide cast, register passing, comparisons, index and carry")
+        # A direct INC can trigger both watchpoints on the same instruction.
+        # Trace reads and writes separately so neither hides the other.
+        guards = [0x3e, *range(ring, ring + 8)]
+        reads = [("read", ring + 1), ("read", ring + 7), ("read", count), ("read", count)]
+        check_events(cwd, sim, addr["before"], addr["done"], reads, guards, watch="r", space="iram")
+        check_events(cwd, sim, addr["before"], addr["done"], [("write", count)], guards, watch="w", space="iram")

@@ -83,7 +83,8 @@ typedef struct asmop
     struct
     {
       int from_cast_remat;      /* cast remat created this : immd2 field used for highest order */
-      bool zero_extend;         /* use only the low byte of a C51 PDATA symbol */
+      bool zero_extend;         /* use a one-byte relocation and a zero high byte */
+      bool iram_dptr;           /* the placed object and offset fit a zero-page DPTR load */
       bool packed_word;         /* unsigned address with a constant upper half */
       bool code_address;        /* rematerialized CODE object, excluding functions */
       unsigned high_word;

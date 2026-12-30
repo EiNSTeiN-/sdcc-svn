@@ -3406,6 +3406,46 @@ c51PackedUse (iCode *def, bool argument)
   return false;
 }
 
+/* Keep a DATA or IDATA byte relocation through unsigned widening.
+   An intervening pointer conversion can change the tag or the width.
+   Only follow the original object and constant pointer offsets. */
+static bool
+c51IramCast (iCode *ic)
+{
+  sym_link *from, *to, *object;
+  iCode *def;
+
+  if (!IS_CAST_ICODE (ic) || !IS_ITEMP (IC_RESULT (ic)) || isOperandVolatile (IC_RESULT (ic), true))
+    return false;
+  to = operandType (IC_LEFT (ic));
+  if ((!IS_CHAR (to) && !IS_INT (to)) || !IS_UNSIGNED (to) || getSize (to) > 4)
+    return false;
+
+  from = operandType (IC_RIGHT (ic));
+  def = OP_SYMBOL (IC_RIGHT (ic))->rematiCode;
+  while (!IS_PTR (from))
+    {
+      if (!IS_CAST_ICODE (def) || !IS_ITEMP (IC_RIGHT (def)) ||
+          !IS_UNSIGNED (from) || getSize (from) >= getSize (to))
+        return false;
+      to = from;
+      from = operandType (IC_RIGHT (def));
+      def = OP_SYMBOL (IC_RIGHT (def))->rematiCode;
+    }
+
+  /* A direct wide cast in SDCC's ordinary pointer layout can carry
+     a nonzero selector. A byte or word cast discards it first. */
+  if (!IS_IRAM_PTR (from) || (!options.keil_gptr && getSize (to) > 2))
+    return false;
+  while (def && (def->op == '+' || def->op == '-'))
+    def = OP_SYMBOL (IC_LEFT (def))->rematiCode;
+  if (!def || def->op != ADDRESS_OF || DCL_TYPE (operandType (IC_RESULT (def))) != DCL_TYPE (from))
+    return false;
+
+  object = OP_SYMBOL (IC_LEFT (def))->etype;
+  return SPEC_SCLS (object) == S_DATA || SPEC_SCLS (object) == S_IDATA;
+}
+
 /* A cast to a word keeps the two address bytes. A direct cast to
    unsigned long also preserves the active generic pointer tag. Reject
    intervening pointer conversions which may change or truncate it. */
@@ -3770,7 +3810,7 @@ packRegisters (eBBlock ** ebpp, int blockno)
         }
 
       /* Carry rematerialization through pointer casts and, when
-         requested, through integer casts of XDATA and CODE object addresses. */
+         requested, through integer casts of object addresses. */
       if (ic->op == CAST &&
           IS_SYMOP (IC_RIGHT (ic)) &&
           OP_SYMBOL (IC_RIGHT (ic))->remat &&
@@ -3780,6 +3820,7 @@ packRegisters (eBBlock ** ebpp, int blockno)
           sym_link *to_type = operandType (IC_LEFT (ic));
           sym_link *from_type = operandType (IC_RIGHT (ic));
           if ((IS_PTR (to_type) && IS_PTR (from_type))
+              || (options.keil_iram_addresses && c51IramCast (ic))
               || ((options.keil_xdata_addresses || options.keil_code_addresses) &&
                   (c51AddressCast (ic, from_type, to_type, false) || c51PackedAddress (ic, false) ||
                    c51AddressSum (ic, ebp))))
@@ -3797,6 +3838,9 @@ packRegisters (eBBlock ** ebpp, int blockno)
           IS_ITEMP (IC_RESULT (ic)) &&
           IS_OP_LITERAL (IC_RIGHT (ic)) &&
           OP_SYMBOL (IC_LEFT (ic))->remat &&
+          /* A byte relocation may include pointer offsets. After
+             conversion to an integer preserve the full carry or borrow. */
+          !(options.keil_iram_addresses && c51IramCast (OP_SYMBOL (IC_LEFT (ic))->rematiCode)) &&
           (!IS_SYMOP (IC_RIGHT (ic)) || !IS_CAST_ICODE (OP_SYMBOL (IC_RIGHT (ic))->rematiCode)) &&
           bitVectnBitsOn (OP_DEFS (IC_RESULT (ic))) == 1)
         {

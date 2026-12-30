@@ -864,6 +864,16 @@ aopForRemat (symbol * sym)
       /* Keep the symbolic low byte available for direct access. The
          linker's page byte is not part of a C51 one-byte pointer. */
       aop->aopu.aop_immd.zero_extend = options.keil_gptr && DCL_TYPE (from_type) == PPOINTER;
+      if (options.keil_iram_addresses && IS_IRAM_PTR (from_type) && IS_UNSIGNED (sym->type))
+        {
+          /* The address fits in a byte. DATA and IDATA both have tag
+             zero in the C51 layout, so widening needs only zeros. */
+          sym_link *base = OP_SYM_ETYPE (IC_LEFT (ic));
+
+          aop->aopu.aop_immd.zero_extend = true;
+          aop->aopu.aop_immd.iram_dptr = SPEC_ABSA (base) && (unsigned) SPEC_ADDR (base) + val <= 0xff;
+          aop->aopu.aop_immd.packed_word = getSize (sym->type) == 4;
+        }
       ptr_type = pointerTypeToGPByte (DCL_TYPE (from_type), from_name, sym->name);
       /* A direct pointer cast includes the active memory space tag. An
          intervening unsigned word cast explicitly discarded it. */
@@ -3572,6 +3582,20 @@ c51PackedImmediate (operand *op)
 static void
 c51LoadPackedAddress (operand *op)
 {
+  if (AOP (op)->aopu.aop_immd.zero_extend)
+    {
+      /* A placed byte can use the compact DPTR instruction. For a
+         link-time address keep the byte relocation and clear DPH. */
+      if (AOP (op)->aopu.aop_immd.iram_dptr)
+        emitcode ("mov", "dptr,%s", aopGet (op, 0, TRUE, FALSE));
+      else
+        emitcode ("mov", "dpl,%s", aopGet (op, 0, FALSE, FALSE));
+      emitcode ("clr", "a");
+      if (!AOP (op)->aopu.aop_immd.iram_dptr)
+        emitcode ("mov", "dph,a");
+      emitcode ("mov", "b,a");
+      return;
+    }
   loadDptrFromOperand (op, FALSE);
   emitcode ("mov", "b,%s", aopGet (op, 2, FALSE, FALSE));
   emitcode ("mov", "a,%s", aopGet (op, 3, FALSE, FALSE));

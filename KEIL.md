@@ -16,7 +16,7 @@ Use the `keil-mcs51` branch. It starts at [SDCC 4.2.0 r13081](https://github.com
 | Keep short register-only functions compact | Check an accumulator read, a mask and merge, [callback arguments](#passing-callbacks-by-name), tail calls, [forwarding before further work](#forwarding-arguments-before-further-work) and [a byte alongside a tagged pointer](#forwarding-acc-with-a-tagged-pointer) | Implemented for the expressions below |
 | Link a consistent runtime | Compare arithmetic, floats and memory operations against independent expectations | Covered by the runtime fixture in all six builds |
 | Place whole functions independently | Relink public and local calls, callbacks and bank bodies at different addresses | Implemented with [`--function-sections`](#independent-function-areas) and ASlink bases |
-| Keep placed data addresses symbolic | Move definitions without rebuilding callers, including packed calls and initializers | Implemented for [XDATA](#symbolic-xdata-word-addresses) and [CODE objects](#symbolic-code-object-addresses) |
+| Keep placed data addresses symbolic | Move definitions without rebuilding callers, including packed calls and initializers | Implemented for [DATA and IDATA](#symbolic-data-and-idata-addresses), [XDATA](#symbolic-xdata-word-addresses) and [CODE objects](#symbolic-code-object-addresses) |
 | Qualify each firmware build | Check its layout, addresses, calling convention, linked size and observations | Per consumer |
 
 ### TODOs
@@ -240,6 +240,66 @@ An explicit `(uint16_t)&bytes[0]` keeps only the address. If an existing helper 
 [The conversion tests](sdcc/support/keil/constants.c) cover literals, propagated values, runtime inputs, separate definitions, CODE records and XDATA initializers. A PDATA address uses the low byte of its symbol on the selected page. For a PDATA member at offset c2h the generic bytes are `fe 00 c2`, even when the linked symbol has a nonzero page byte. Returning `&window[1]` from a generic-pointer function with `window` linked at 12c1h loads DPL with c2h, DPH with zero and B with feh. A local read through the same known pointer can use `MOV R0,#(_window + 1)` and `MOVX A,@R0` with the page already selected. CODE addresses carry ffh. These rules apply to object pointers. Preserve the declared width and calling convention of callbacks.
 
 A single cast works for a named object address, array name or element address in a C51 static initializer. See [static XDATA address initializers](#static-xdata-address-initializers) for unsigned address words, explicit upper words and ordinary pointer layouts.
+
+### Symbolic DATA and IDATA addresses
+
+Use `__data` for directly addressed internal RAM and `__idata` for indirectly addressed internal RAM. A typed parameter such as `volatile __idata uint8_t *cell` accepts `&ring[1]` directly. For the ordinary SDCC calling convention the caller passes the byte address in DPL. The callee reads the byte using `MOV A,@R0` or `MOV A,@R1`. A direct address from 80h through ffh selects an SFR, so preserve the indirect type for upper internal RAM. Bytes below 20h also serve as the four register banks. An absolute DATA declaration at 05h always denotes that physical byte, even when another bank is active.
+
+Some interfaces take an address as an unsigned integer. Compile the caller with `--keil-iram-addresses` to keep the object name and any constant offset available for relocation. This defines `__SDCC_KEIL_IRAM_ADDRESSES`. The option works with either pointer layout and either byte order. A separately compiled owner can use the same ABI with the option off.
+
+```c
+extern volatile __data __at(0x3e) uint8_t status;
+extern volatile __data uint8_t count;
+extern volatile __idata uint8_t ring[8];
+
+uint8_t peek(volatile __idata uint8_t *cell);
+uint8_t read_at(uint8_t address);
+uint16_t inspect(uint8_t kind, uint16_t address);
+
+uint8_t sample(void) { return peek(&ring[1]); }
+uint8_t read_last(void) { return read_at((uint8_t)&ring[7]); }
+
+uint16_t advance(void)
+{
+    ++count;
+    return inspect(0x52, (uint8_t)&count);
+}
+
+uint32_t first(void) { return (uint32_t)(uint8_t)&status; }
+uint32_t last(void)  { return (uint32_t)(uint8_t)&ring[7]; }
+
+const __code uint32_t records[] = {
+    (uint32_t)(uint8_t)&ring[3], (uint32_t)(uint16_t)&count
+};
+```
+
+Compile the [caller](sdcc/support/keil/iram.c) with `-mmcs51 --model-large --stack-auto --fomit-frame-pointer --std-sdcc11 --opt-code-size --keil-active-bank --keil-data --keil-iram-addresses`. The two byte arguments and the two 32-bit returns use these instructions.
+
+```asm
+_sample:
+    mov  dpl,#(_ring + 0x0001)
+    ljmp _peek
+_read_last:
+    mov  dpl,#(_ring + 0x0007)
+    ljmp _read_at
+_first:
+    mov  dptr,#_status
+    clr  a
+    mov  b,a
+    ret
+_last:
+    mov  dpl,#(_ring + 0x0007)
+    clr  a
+    mov  dph,a
+    mov  b,a
+    ret
+```
+
+The placed address in `first` fits a single DPTR load. The address in `last` uses a byte relocation and clears DPH. In `advance`, `INC _count` performs the volatile update. The caller pushes zero and then `#_count` for the second parameter, loads DPL with 52h and calls `inspect`. Taking the address adds no read of the object.
+
+The [owner](sdcc/support/keil/iram_owner.c) places `count` at 48h and `ring` at 91h in one link. The CODE table contains `00 00 00 94 00 00 00 48`. Relinking the same caller with `count` at 55h and `ring` at f8h yields `00 00 00 fb 00 00 00 55`. The same expressions work in XDATA startup initializers. The tests also check that adding one to the widened address of the last element produces 100h in the second link.
+
+Use an explicit unsigned byte or word cast before widening when an interface takes just the address. A direct `(uint32_t)&ring[1]` in executable code retains the pointer selector, 40h in the ordinary SDCC layout and 00h under the C51 pointer options. The relocation applies to DATA and IDATA objects at fixed offsets. Loaded pointers, automatic stack storage, runtime subscripts, signed conversions, PDATA and SFRs keep their usual handling.
 
 ### Symbolic CODE object addresses
 
